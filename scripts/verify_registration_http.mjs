@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hash } from "../supabase/functions/_shared/intake.ts";
+import { syncLockKey } from "../supabase/functions/catalog-sync/catalog.mjs";
 import { fields, validateSubmission } from "../supabase/functions/delegation-registration/validation.ts";
 import { validateFaculty } from "../supabase/functions/faculty-registration/validation.ts";
 
@@ -154,7 +155,47 @@ try {
   assert.deepEqual(await submit(409, payload, missing), { state: "rejected", error: "submission_rejected" });
   assert.equal((await submit(409, { ...payload, paymentRevision: "old" }, crypto.randomUUID())).error, "review_changed");
   assert.equal((await submit(409, { ...payload, participants: [{ ...person, birthDate: "2016-05-26" }] }, crypto.randomUUID())).error, "ineligible");
-  const concurrent = await Promise.all([submit([200, 201, 202]), submit([200, 201, 202])]);
+  // Keep the Sheets session open across registration, then hold its actual write transaction.
+  const sync = spawn("docker", ["exec", "-i", database, "psql", "-XqAt", "-U", "supabase_admin", "-d", "postgres",
+    "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "inherit"] });
+  const done = once(sync, "close");
+  const lines = createInterface({ input: sync.stdout })[Symbol.asyncIterator]();
+  const syncKey = `hashtextextended('${syncLockKey(edition)}',0)`;
+  const apply = `catalog.import_representations('${edition}',
+    '[{"source_line":2,"committee":"Prueba","representation_name":"Extra","representation_type":"País","allows_co_delegation":true}]',
+    true,true)`;
+  let concurrent;
+  try {
+    sync.stdin.write(`set role catalog_sync; select pg_try_advisory_lock(${syncKey});\n`);
+    assert.equal((await lines.next()).value, "t");
+    changeSettings(`set lock_timeout='300ms';
+      do $$ begin
+        assert not pg_try_advisory_lock(${syncKey});
+        begin
+          perform ${apply};
+          raise exception 'Importación manual durante la lectura de Sheets';
+        exception when lock_not_available then null; end;
+      end $$;`);
+    concurrent = await Promise.all([submit([200, 201, 202]), submit([200, 201, 202])]);
+    sync.stdin.write(`begin; set local lock_timeout='2s'; select ${apply}->>'escritas';\n`);
+    assert.equal((await lines.next()).value, "1");
+    changeSettings(`begin;
+      set local lock_timeout='300ms';
+      do $$
+      declare k uuid := gen_random_uuid(); claim jsonb;
+      begin
+        claim := delegation.reserve_submission(k,'${edition}',null,'lock-test',false,null);
+        assert claim ? 'ticket';
+        begin
+          perform delegation.finish_submission(k,(claim->>'ticket')::uuid,'{}','{}',null);
+          raise exception 'El registro consultó el catálogo durante una escritura';
+        exception when lock_not_available then null; end;
+      end $$;
+      rollback;`);
+  } finally {
+    sync.stdin.end();
+    await done;
+  }
   const received = concurrent.find(result => result.folio);
   assert.ok(received);
   assert.ok(concurrent.every(result => result.state === "pending" || result.folio === received.folio));

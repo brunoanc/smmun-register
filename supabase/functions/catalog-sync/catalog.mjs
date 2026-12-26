@@ -1,4 +1,5 @@
 const HEADERS = ['comite', 'nombre_delegacion', 'tipo_delegacion', 'permite_codelegacion'];
+export const syncLockKey = edition => 'catalog.sync:' + edition;
 const BOOLS = new Map([['si', true], ['sí', true], ['true', true], ['no', false], ['false', false]]);
 export class SyncError extends Error {
   constructor(code) { super(code); this.code = code; }

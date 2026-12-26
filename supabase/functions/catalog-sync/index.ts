@@ -1,6 +1,6 @@
 import postgres from 'npm:postgres@3.4.7';
 import { GoogleAuth } from 'npm:google-auth-library@9.15.1';
-import { getSheetRows, SyncError } from './catalog.mjs';
+import { getSheetRows, syncLockKey, SyncError } from './catalog.mjs';
 
 function setting(name: string): string {
   const value = Deno.env.get(name);
@@ -21,11 +21,11 @@ Deno.serve(async (request) => {
 
   let sql: ReturnType<typeof postgres> | undefined;
   let runId: string | undefined;
-  let edition = '';
+  let syncLock = '';
   let locked = false;
   const metrics = { attempts: 0, rate_limited: 0 };
   try {
-    edition = setting('CATALOG_EDITION');
+    const edition = setting('CATALOG_EDITION');
     const mode = setting('CATALOG_MODE');
     const spreadsheet = setting('CATALOG_SPREADSHEET_ID');
     const sheet = setting('CATALOG_SHEET_ID');
@@ -34,16 +34,18 @@ Deno.serve(async (request) => {
     const credentials = JSON.parse(setting('GOOGLE_SERVICE_ACCOUNT_JSON'));
     if (!credentials.client_email || !credentials.private_key) throw new SyncError('configuration');
     sql = postgres(setting('CATALOG_DATABASE_URL'), { max: 1, prepare: false, idle_timeout: 0, connect_timeout: 10 });
-    const lock = await sql`select pg_backend_pid() as pid, pg_try_advisory_lock(hashtextextended(${'catalog.representations:' + edition}, 0)) as locked`;
+    // Only the importer takes the catalog write lock, after the Sheets requests finish.
+    syncLock = syncLockKey(edition);
+    const lock = await sql`select pg_backend_pid() as pid, pg_try_advisory_lock(hashtextextended(${syncLock}, 0)) as locked`;
     locked = lock[0].locked;
     const backendPid = lock[0].pid;
     if (locked) {
       await sql`update catalog.sync_runs set status='error', finished_at=now(), error_code='interrupted'
         where edition=${edition} and status='running' and started_at < now() - interval '5 minutes'`;
     }
-    const started = await sql`insert into catalog.sync_runs (edition, mode, status, finished_at)
+    const [run] = await sql`insert into catalog.sync_runs (edition, mode, status, finished_at)
       values (${edition}, ${mode}, ${locked ? 'running' : 'skipped'}, case when ${locked} then null else now() end) returning id`;
-    runId = started[0].id;
+    runId = run.id;
     if (!locked) return Response.json({ status: 'skipped' });
     const auth = new GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'] });
     const access = await Promise.race([
@@ -71,7 +73,7 @@ Deno.serve(async (request) => {
       }
       await tx`update catalog.sync_runs set status=${status}, finished_at=now(), source_hash=${hash},
         altas=${report.altas}, cambios=${report.cambios}, iguales=${report.iguales}, ausentes=${report.ausentes},
-        attempts=${metrics.attempts}, rate_limited=${metrics.rate_limited} where id=${runId}`;
+        attempts=${metrics.attempts}, rate_limited=${metrics.rate_limited} where id=${run.id}`;
     });
     return Response.json({ status, altas: report.altas, cambios: report.cambios, iguales: report.iguales, ausentes: report.ausentes });
   } catch (error) {
@@ -87,7 +89,7 @@ Deno.serve(async (request) => {
   } finally {
     if (sql) {
       if (locked) {
-        try { await sql`select pg_advisory_unlock(hashtextextended(${'catalog.representations:' + edition}, 0))`; } catch { /* El cierre libera el bloqueo. */ }
+        try { await sql`select pg_advisory_unlock(hashtextextended(${syncLock}, 0))`; } catch { /* El cierre libera el bloqueo. */ }
       }
       await sql.end({ timeout: 2 });
     }
