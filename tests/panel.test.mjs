@@ -1,4 +1,5 @@
-import { manualOutcome, reserveManualSubmission } from "../src/lib/panel/manual-submission.ts";
+import { manualReceipt } from "../src/lib/panel/manual-receipt.ts";
+import { manualOutcome, manualPreferences, reserveManualSubmission } from "../src/lib/panel/manual-submission.ts";
 import { catalog, canBatch } from "../src/lib/panel/assignments.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -14,7 +15,7 @@ import {
   seats,
   seatState,
 } from "../src/lib/panel/model.ts";
-import { withActivityOwners, pesosToCents, stagingTable, tableCsv, withPaymentOwners } from "../src/lib/panel/staging-presentation.ts";
+import { documentUrl, rankSummary, withActivityOwners, pesosToCents, stagingTable, tableCsv, withPaymentOwners } from "../src/lib/panel/staging-presentation.ts";
 import { sections } from "../src/lib/panel/navigation.ts";
 import { committeeFilterValue, emergencyCell, filterEmergencyRows } from "../src/lib/panel/emergency-report.ts";
 import { emergencyWorkbook } from "../src/lib/server/emergency-workbook.ts";
@@ -101,6 +102,21 @@ test("Finanzas identifica el pago colectivo por delegación y exporta solo las f
   assert.ok(csv.includes('"$2,450.50","Instituto ""Sur"""'));
   assert.ok(!csv.includes("pago-2"));
   assert.ok(!payments.faculty[0].ownerName);
+});
+
+test("Finanzas bloquea solo el pago pendiente cuya lista no tiene nombres verificados", () => {
+  const faculty = ["inicial", "ampliacion", "anterior"].map(folio => ({
+    folio, group: "grupo", status: folio === "anterior" ? "approved" : "in_review", people: 1, amount: 10000,
+  }));
+  const payments = withPaymentOwners({ faculty, participants: [] }, [], [{
+    folio: "grupo", contact: { institution: "Escuela" }, requests: [
+      { id: "ampliacion", roster_members: null },
+      { id: "inicial", roster_members: [{ firstName: "Ana", lastName: "Uno" }] },
+      { id: "anterior", roster_members: null },
+    ],
+  }]);
+  const { rows } = stagingTable("finanzas", payments);
+  assert.deepEqual(rows.filter(row => row.record.namesPending).map(row => row.id), ["ampliacion"]);
 });
 
 test("La bandeja de elegibles distingue primera evaluación, revisión de pago y plaza asignada", () => {
@@ -192,6 +208,10 @@ test("Asignaciones calcula cupo por persona, respeta la reserva propia y disting
   assert.equal(availability(rows[0], "22"), "Libre");
   assert.equal(availability({ ...pair, people: ["A"] }, "22"), "Libre");
   assert.equal(canBatch(pair), true);
+  const held = { ...pair, checked: false, waitlisted: true, batchHeld: true };
+  assert.equal(canBatch(held), false);
+  assert.equal(stagingTable("asignaciones", [held]).rows[0].tags.cola, "En espera");
+  assert.equal(canBatch({ ...held, batchHeld: false }), true);
   assert.equal(canBatch({ ...pair, cancelled: true }), false);
   assert.equal(stagingTable("asignaciones", [pair]).rows[0].tags.cola, "Revisión manual");
 });
@@ -238,7 +258,7 @@ test("Los cuatro roles comparten operación y separan administración y cobros",
   const { canOperate } = await import("../src/lib/panel/permissions.ts");
   for (const role of ["Tecnología", "Secretaría General", "Finanzas", "Consultorías"]) {
     const finance = ["Finanzas", "Consultorías"].includes(role);
-    for (const op of ["reserve", "batch", "confirm", "manual", "manual_faculty", "tariffs", "waitlist_note", "correct_name"])
+    for (const op of ["reserve", "batch", "confirm", "manual", "manual_faculty", "manual_settings", "tariffs", "waitlist_note", "correct_name"])
       assert.equal(canOperate(role, op), true);
     for (const op of ["participant_approve", "participant_refund", "participant_correction", "faculty_approve",
         "faculty_refund", "faculty_correction", "faculty_codes", "faculty_copy", "faculty_resend", "faculty_overview",
@@ -248,6 +268,34 @@ test("Los cuatro roles comparten operación y separan administración y cobros",
       assert.equal(canOperate(role, op), !finance);
     assert.equal(canOperate(role, "unknown"), false);
   }
+});
+
+test("El alta manual conserva el orden de las preferencias disponibles antes de aplicar los límites", () => {
+  const previous = [
+    { committee: "Corte IDH", ids: ["victimas", "estado"] },
+    { committee: "OMS", ids: ["a", "b", "c"] },
+    { committee: "Otro", ids: ["d"] },
+  ];
+  const options = [
+    { committee: "Corte IDH", id: "estado" }, { committee: "Corte IDH", id: "nuevo" },
+    ...["c", "b", "a"].map(id => ({ committee: "OMS", id })),
+    { committee: "Otro", id: "d" },
+  ];
+  const limits = { maxCommitteePreferences: 2, maxDelegationPreferences: 2 };
+  const choices = manualPreferences(previous, ["Corte IDH", "OMS", "Otro"], options, limits);
+  assert.deepEqual(choices, [
+    { committee: "Corte IDH", ids: ["estado"] },
+    { committee: "OMS", ids: ["a", "b"] },
+  ]);
+  const remaining = options.filter(option => option.committee !== "Corte IDH" && option.id !== "a");
+  assert.deepEqual(manualPreferences(previous, ["Otro", "OMS"], remaining, limits), [
+    { committee: "OMS", ids: ["b", "c"] },
+    { committee: "Otro", ids: ["d"] },
+  ]);
+  assert.deepEqual(manualPreferences(choices, ["Otro", "OMS"], remaining, limits), [
+    { committee: "OMS", ids: ["b"] },
+    { committee: "", ids: [] },
+  ]);
 });
 
 test("Manual submissions retain their key until a definitive response", () => {
@@ -293,4 +341,36 @@ test("El alta manual requiere que se pueda guardar y leer la referencia", () => 
   assert.throws(() => reserveManualSubmission({ getItem: blocked }, "alta", "id"), /bloqueado/);
   assert.throws(() => reserveManualSubmission({ ...unavailable, setItem: blocked }, "alta", "id"), /bloqueado/);
   assert.throws(() => reserveManualSubmission(unavailable, "alta", "id"), /storage_unavailable/);
+});
+
+test("El historial conserva las preferencias de lotes anteriores y muestra todos los lugares", () => {
+  assert.equal(rankSummary([1, 0, 0]), "Por comité preferido 1 en 1.º, 0 en 2.º, 0 en 3.º");
+  assert.match(rankSummary([0, 0, 0, 2, 1]), /2 en 4.º, 1 en 5.º$/);
+});
+
+test("El comprobante manual respeta las extensiones exactas y el menor límite", () => {
+  const jpeg = manualReceipt({ maxReceiptBytes: 1_000_000, receiptExtensions: ["jpeg"] });
+  assert.equal(jpeg.accept, ".jpeg");
+  assert.match(jpeg.label, /JPEG.*1 MB/);
+  assert.equal(jpeg.validate({ name: "pago.JPEG", size: 1_000_000 }), "");
+  for (const name of ["pago.jpg", "pago.pdf", "pago"]) assert.ok(jpeg.validate({ name, size: 1 }));
+  assert.ok(jpeg.validate({ name: "pago.jpeg", size: 1_000_001 }));
+  const hosted = manualReceipt({ maxReceiptBytes: 10_000_000, receiptExtensions: ["pdf", "png"] });
+  assert.equal(hosted.accept, ".pdf,.png");
+  assert.equal(hosted.validate({ name: "pago.pdf", size: 4_000_000 }), "");
+  assert.ok(hosted.validate({ name: "pago.png", size: 4_000_001 }));
+});
+
+test("Los documentos se abren en el sitio público y conservan las URL absolutas", () => {
+  const website = "https://example.org/prueba";
+  assert.equal(documentUrl("/privacidad/", website), website + "/privacidad/");
+  assert.equal(documentUrl("/", website), website + "/");
+  assert.equal(documentUrl("/aviso%20legal/?v=1#datos", website), website + "/aviso%20legal/?v=1#datos");
+  assert.equal(documentUrl("/reglamento.pdf", "https://example.org/"), "https://example.org/reglamento.pdf");
+  const absolute = "https://docs.example.org/aviso?v=2#datos";
+  assert.equal(documentUrl(absolute, website), absolute);
+  for (const path of [null, "//otro.example", "/\\otro.example", "javascript:alert(1)", "/aviso de privacidad/",
+    "/aviso\\legal", "/aviso\tlegal", "https://example.org/aviso legal", "https://example.org/aviso\\legal"]) {
+    assert.equal(documentUrl(path, website), null);
+  }
 });

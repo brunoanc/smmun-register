@@ -1,4 +1,4 @@
-import { isRecord, isUuid, maxReceipt, receiptType } from "./validation.ts";
+import { isRecord, isUuid, maxReceipt, receiptExtension, receiptType } from "./validation.ts";
 
 export async function manualOperator(request: Request) {
   const origin = Deno.env.get("SUPABASE_URL");
@@ -18,10 +18,6 @@ export async function manualOperator(request: Request) {
     return { error: "unauthorized", status: 403 } as const;
   }
   return { id: user.id } as const;
-}
-
-export function receiptExtension(file: File) {
-  return /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
 }
 
 export async function readReceipt(file: FormDataEntryValue | null,

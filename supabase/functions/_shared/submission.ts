@@ -1,6 +1,7 @@
 import type postgres from "npm:postgres@3.4.7";
-import { hash, readBody, readReceipt, receiptExtension, storageRequest } from "./intake.ts";
-import { isUuid, maxReceipt } from "./validation.ts";
+import { hash, readBody, readReceipt, storageRequest } from "./intake.ts";
+import { legacySignature } from "./legacy-replay.ts";
+import { isRecord, isUuid, maxReceipt, receiptExtension } from "./validation.ts";
 import { validateSubmission } from "../delegation-registration/validation.ts";
 import { validateFaculty } from "../faculty-registration/validation.ts";
 
@@ -20,13 +21,14 @@ export async function parseSubmission(request: Request, faculty: boolean, manual
 
   let form: FormData | undefined;
   let payload: unknown;
-  const reject = async (failure: { error: string }) => {
+  const invalidSignature = async () => {
     // Multipart boundaries change on retry. Only use the raw body if the parts cannot be read.
     const content = form ? await Promise.all(Array.from(form, async ([name, value]) =>
       [name, typeof value === "string" ? value : await receiptFingerprint(value)]))
       : await hash(new Uint8Array(await body.arrayBuffer()));
-    return { failure, signature: await hash(JSON.stringify(["invalid", content])) };
+    return hash(JSON.stringify(["invalid", content]));
   };
+  const reject = async (failure: { error: string }) => ({ failure, signature: await invalidSignature() });
   if (!contentType?.startsWith("multipart/form-data;")) return reject({ error: "invalid_submission" });
   try {
     form = await new Response(body, { headers: { "content-type": contentType } }).formData();
@@ -37,13 +39,33 @@ export async function parseSubmission(request: Request, faculty: boolean, manual
     return reject({ error: "invalid_submission" });
   }
   const valid = faculty ? validateFaculty(payload, manual) : validateSubmission(payload);
-  if (!valid.data) return reject(valid);
-  const digests = "codes" in valid ? await Promise.all(valid.codes.map(hash)) : [];
   const file = form.get("receipt");
-  if (file !== null && !(file instanceof File)) return reject({ error: "invalid_receipt" });
+  if (!valid.data) return { ...await reject(valid), replaySignatures: async () => [await legacySignature(payload, faculty, file)] };
+  const digests = "codes" in valid ? await Promise.all(valid.codes.map(hash)) : [];
+  // Keep the original multipart fingerprint, but let finish_attempt check for changed terms.
+  if (typeof file === "string") return { data: valid.data, digests, file, bytes: null, signature: await invalidSignature() };
   const bytes = file ? new Uint8Array(await file.arrayBuffer()) : null;
   const receipt = file && bytes ? await receiptFingerprint(file, bytes) : null;
   const signature = await hash(JSON.stringify(faculty ? [valid.data, receipt] : [valid.data, digests, receipt]));
+  const replaySignatures = async () => {
+    // Older forms signed the original line endings and, initially, only the receipt digest.
+    let data = valid.data;
+    const signatures = [];
+    if ("participants" in data && isRecord(payload) && Array.isArray(payload.participants)) {
+      const original = payload.participants;
+      if (original.some(person => person.specificNeeds?.includes("\r"))) {
+        data = { ...data, participants: data.participants.map((person, i) => ({
+          ...person, specificNeeds: original[i].specificNeeds?.trim() ?? "",
+        })) };
+        signatures.push(await hash(JSON.stringify([data, digests, receipt])));
+      }
+    }
+    if (receipt) signatures.push(await hash(JSON.stringify(faculty ? [data, receipt.digest] : [data, digests, receipt.digest])));
+    return signatures;
+  };
+
+  // Preserve the signature of previously accepted manual uploads on replay.
+  if (file && !valid.data.paymentRevision) return { signature, replaySignatures, failure: { error: "invalid_submission" } };
 
   // Eligibility can change after midnight, but the same request must keep its signature.
   if ("participants" in valid.data) {
@@ -53,7 +75,7 @@ export async function parseSubmission(request: Request, faculty: boolean, manual
     const index = valid.data.participants.findIndex(person => person.birthDate > today);
     if (index >= 0) return { signature, failure: { error: "ineligible", field: "birthDate", index } };
   }
-  return { data: valid.data, digests, file, bytes, signature };
+  return { data: valid.data, digests, file, bytes, signature, replaySignatures };
 }
 
 export async function submission(sql: postgres.Sql, api: "faculty" | "delegation", edition: string,
@@ -66,12 +88,19 @@ export async function submission(sql: postgres.Sql, api: "faculty" | "delegation
   }
   const input = lookup ? null : await parseSubmission(request, api === "faculty", !!operator);
   const [row] = await sql`select ${sql(api)}.reserve_submission(${key},${lookup ? null : edition},${operator},
-    ${input?.signature ?? null},${!!input?.file},${input?.failure ? sql.json(input.failure) : null}::jsonb) as result`;
+    ${input?.signature ?? null},${input?.file instanceof File},${input?.failure ? sql.json(input.failure) : null}::jsonb) as result`;
   const claim = row.result;
   if (lookup) return response(claim, claim.error ? 409 : 200);
   if (claim.state === "received") {
     const { state: _, ...confirmation } = claim;
     return response(confirmation);
+  }
+  if (claim.error === "key_conflict" && input?.replaySignatures) {
+    for (const signature of await input.replaySignatures()) {
+      if (!signature) continue;
+      const [previous] = await sql`select ${sql(api)}.replay_submission(${key},${operator},${signature}) as result`;
+      if (previous.result) return response(previous.result);
+    }
   }
 
   const reply = (result: postgres.Row) => {
@@ -84,7 +113,7 @@ export async function submission(sql: postgres.Sql, api: "faculty" | "delegation
   if (!input?.data || !claim.ticket) return reply(claim);
 
   let failure = null;
-  if (input.file || api === "faculty") {
+  if (input.file !== null || api === "faculty") {
     const upload = await readReceipt(input.file, claim.requirements, input.bytes);
     if (!upload) failure = "invalid_receipt";
     else if (!(await storageRequest(claim.path, "POST", upload)).ok) failure = "upload_failed";

@@ -127,6 +127,15 @@ begin
     select id into strict request_id from faculty.requests where manual_actor=staff and people=1
         and expected_amount=10000 and payment_status='in_review';
     if exists(select from delegation.official_codes where faculty_request_id=request_id) then raise exception 'Emisión prematura'; end if;
+    begin
+        update faculty.requests set roster_members=null where id=request_id;
+        assert public.staging_panel_snapshot('delegaciones') @>
+            jsonb_build_array(jsonb_build_object('requests',jsonb_build_array(jsonb_build_object('id',request_id,'roster_members',null))));
+        perform public.staging_panel_action('faculty_approve', request_id::text);
+        raise exception 'Aprobación sin nombres verificados';
+    exception when raise_exception then
+        if sqlerrm <> 'missing_roster_names' then raise; end if;
+    end;
     -- A missing active key must roll back both issuance and the payment.
     begin
         update vault.secrets set name='test_archived_finance_key' where name='staging_finance_active';

@@ -31,9 +31,9 @@ export const simulate: Simulation = (op, row, destination, reason) => {
   const data = demoDesk();
   const at = new Date().toISOString();
   if (op === "batch") {
-    const ranks = [0, 0, 0];
     const missed: string[] = [];
     const candidates = data.rows.filter(canBatch);
+    const ranks = Array<number>(Math.max(3, ...candidates.map(r => r.preferences.length))).fill(0);
     for (const r of candidates) {
       const { availability } = catalog(data);
       const seat = r.preferences.flatMap(p => p.ids).find(id => availability(r, id) === "Libre");

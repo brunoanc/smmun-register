@@ -5,6 +5,33 @@ values ('faculty-sql', true, 12500, 'Pago de prueba', 'https://example.invalid/p
 
 do $$
 declare
+    blank text;
+    link text;
+begin
+    foreach link in array array['/', '/privacidad/', '/aviso%20legal/?v=1#datos', 'https://example.invalid/aviso?v=1#datos'] loop
+        update faculty.editions set privacy_url=link where edition='faculty-sql';
+    end loop;
+    foreach link in array array['//example.invalid', '/aviso de privacidad/', '/aviso\legal', '/\otro.example',
+        E'/aviso\tlegal', 'https://example.invalid/aviso legal', 'https://example.invalid/aviso\legal'] loop
+        begin
+            update faculty.editions set privacy_url=link where edition='faculty-sql';
+            raise exception 'Aviso inválido aceptado: %',link;
+        exception when check_violation then null;
+        end;
+    end loop;
+    foreach blank in array array[null,'','   ',E'\t\n'] loop
+        update faculty.editions set is_open=false,instructions=blank where edition='faculty-sql';
+        begin
+            update faculty.editions set is_open=true where edition='faculty-sql';
+            raise exception 'La recepción abrió sin instrucciones de pago';
+        exception when check_violation then null;
+        end;
+    end loop;
+    update faculty.editions set is_open=true,instructions='Pago de prueba' where edition='faculty-sql';
+end $$;
+
+do $$
+declare
     initial_data jsonb := '{"kind":"initial","edition":"faculty-sql","unitAmount":12500,"consent":true,
         "contact":{"email":"faculty@example.invalid"},"roster":[{"firstName":"María José","lastName":"de la Cruz Pérez"},
         {"firstName":"Luis","lastName":"Dos"},{"firstName":"Ana","lastName":"Tres"},{"firstName":"Sol","lastName":"Cuatro"}]}';

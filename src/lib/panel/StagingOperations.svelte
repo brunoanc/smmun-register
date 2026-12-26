@@ -18,13 +18,13 @@
   import { reserveManualSubmission } from "./manual-submission";
   import type { Section } from "./navigation";
 
-  let { permissions, section, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
+  let { permissions, section, recoveryOnly, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
     permissions: { administration: boolean; finance: boolean };
-    section: Section; snapshot: unknown; assignments: unknown;
+    section: Section; recoveryOnly: boolean; snapshot: unknown; assignments: unknown;
     manualSettings: unknown; people: number; requestId: string; operatorId?: string; notice?: HTMLParagraphElement;
     clearNotice: () => void;
   } = $props();
-  const table = $derived(stagingTable(section, snapshot));
+  const table = $derived(stagingTable(section, recoveryOnly ? [] : snapshot));
   import AssignmentDesk from "./AssignmentDesk.svelte";
   import type { Desk } from "./assignments";
   const assignmentStatus = $derived(assignments as AssignmentStatus | null);
@@ -45,6 +45,14 @@
   const manualStorage = $derived("manual/" + operatorId + "/" + section);
   let pending = $state("");
   let manualKey = $derived(requestId);
+  let settings = $derived(manualSettings);
+  const creatingGroup = $derived(section === "delegaciones" && detail === "official");
+  const needsSettings = $derived.by(() => {
+    if (detail === "manual") return Array.isArray(settings) && settings.some(({ status }) =>
+      !status || (status.open && status.paymentRequired && status.amount == null));
+    const faculty = settings as Config["faculty"] | null;
+    return creatingGroup && (!faculty?.unit_amount || !faculty.privacy_url);
+  });
 
   $effect(() => {
     const name = manualStorage;
@@ -55,7 +63,7 @@
         const stored = sessionStorage.getItem(name) ?? "";
         if (event && stored) clearNotice();
         if (event && pending && pending !== stored) {
-          if (detail === "manual" || detail === "official") close();
+          if (detail === "manual" || creatingGroup) close();
           manualKey = crypto.randomUUID();
         }
         pending = stored;
@@ -76,8 +84,8 @@
   };
   const selected = $derived(table.rows.find(row => row.id === detail));
 
-  const showDetail = $derived(!!selected || (detail === "official" && section === "delegaciones") ||
-    detail === "account" || (detail === "manual" && !!manualSettings));
+  const showDetail = $derived(!recoveryOnly && (!!selected || creatingGroup ||
+    detail === "account" || (detail === "manual" && !!manualSettings)));
   const payment = $derived(paymentLists && [...paymentLists.faculty, ...paymentLists.participants].find(row => row.folio === detail));
   const title = $derived(payment ? payment.ownerName || (payment.group ? "Pago colectivo" : "Pago individual") : selected?.cells[0]);
 
@@ -180,8 +188,8 @@
     message = "";
     return async ({ result, update }) => {
       try {
-        if (manual) {
-          const current = () => storage === manualStorage && pending === reference;
+        if (manual || operation === "manual_settings") {
+          const current = () => storage === manualStorage && (!manual || pending === reference);
           const forgetReference = () => {
             try {
               if (sessionStorage.getItem(storage) === reference) sessionStorage.removeItem(storage);
@@ -191,9 +199,20 @@
           if (result.type === "redirect") return await update();
           if (result.type === "failure" && result.data?.accountChanged) {
             close();
-            if (!formData.has("lookup")) forgetReference();
+            if (manual && !formData.has("lookup")) forgetReference();
             await update();
             await invalidateAll();
+            return;
+          }
+          if (operation === "manual_settings") {
+            if (result.type === "success" && result.data && "manualSettings" in result.data) {
+              settings = result.data.manualSettings;
+              message = needsSettings ? "Aún faltan requisitos por consultar. Vuelve a intentarlo."
+                : "Requisitos actualizados. Revisa los datos antes de confirmar.";
+            } else {
+              message = "No se pudieron actualizar los requisitos. Vuelve a intentarlo.";
+            }
+            dialog?.scrollTo(0, 0);
             return;
           }
           if (result.type === "success") {
@@ -216,6 +235,7 @@
           pending = "";
           manualKey = crypto.randomUUID();
           if (result.type === "success") return;
+          if (result.data && "manualSettings" in result.data) settings = result.data.manualSettings;
         }
         if (result.type === "failure") {
           message = String(result.data?.message ?? "No se pudo completar la operación.");
@@ -327,7 +347,7 @@
   <SettingsMenu canOpen={permissions.administration} config={snapshot as Config} {table} onSelect={open} />
 {:else if section === "asignaciones"}
   <AssignmentDesk data={assignments as Desk} />
-{:else}
+{:else if !recoveryOnly}
   {#if catalog}
     <section class="card">
       <header>
@@ -425,12 +445,19 @@
         {/each}
       </dl>
     {/if}
-    {#if detail === "official"}
+    {#if !pending && (detail === "manual" || creatingGroup)}
+      <form method="POST" use:enhance={submit}>
+        <input type="hidden" name="operation" value="manual_settings" />
+        <input type="hidden" name="operatorId" value={operatorId} />
+        <button type="submit" disabled={busy}>Actualizar requisitos</button>
+      </form>
+    {/if}
+    {#if creatingGroup}
       {#if pending}{@render lookup()}{/if}
-      <div hidden={!!pending}><OfficialGroupForm settings={manualSettings as Config["faculty"] | null} {submit} {busy} {operatorId} requestId={manualKey} /></div>
+      <div hidden={!!pending}><OfficialGroupForm settings={settings as Config["faculty"] | null} {submit} {busy} {operatorId} requestId={manualKey} /></div>
     {:else if detail === "manual"}
       {#if pending}{@render lookup()}{/if}
-      <div hidden={!!pending}>{#key people}<StagingManualEntry settings={manualSettings} count={people} {operatorId} requestId={manualKey} {submit} />{/key}</div>
+      <div hidden={!!pending}>{#key people}<StagingManualEntry {settings} count={people} {operatorId} requestId={manualKey} {submit} {busy} />{/key}</div>
     {:else if detail === "account"}
       <form method="POST" use:enhance={submit}>
         <input type="hidden" name="operation" value="user" />

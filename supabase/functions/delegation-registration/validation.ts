@@ -42,11 +42,12 @@ export function validateSubmission(value: unknown) {
       if (!validText(entry)) return { error: "invalid_field", field, index };
       person[field] = entry.trim();
     }
-    const needs = participant.specificNeeds;
-    if (needs !== undefined && (typeof needs !== "string" || needs.length > 1000 || needs.includes("\0"))) {
+    const { specificNeeds = "" } = participant;
+    const needs = typeof specificNeeds === "string" ? specificNeeds.replace(/\r\n?/g, "\n") : null;
+    if (needs === null || needs.length > 1000 || needs.includes("\0")) {
       return { error: "invalid_field", field: "specificNeeds", index };
     }
-    person.specificNeeds = needs?.trim() ?? "";
+    person.specificNeeds = needs.trim();
     if (!calendarDate(person.birthDate) || person.birthDate < "0001-01-01") {
       return { error: "ineligible", field: "birthDate", index };
     }

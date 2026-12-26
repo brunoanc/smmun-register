@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { fields } from "../supabase/functions/delegation-registration/validation.ts";
+import { hash } from "../supabase/functions/_shared/intake.ts";
+import { fields, validateSubmission } from "../supabase/functions/delegation-registration/validation.ts";
+import { validateFaculty } from "../supabase/functions/faculty-registration/validation.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const tempDirectory = resolve(tmpdir());
@@ -132,7 +136,8 @@ try {
   const submit = (expected, data = payload, requestKey = key, service, attach = true, filename = "ficticio.pdf") => {
     const body = new FormData();
     body.set("payload", JSON.stringify(data));
-    if (attach) body.set("receipt", new Blob([receipt], { type: "application/octet-stream" }), filename);
+    if (typeof attach === "string") body.set("receipt", attach);
+    else if (attach) body.set("receipt", new Blob([receipt], { type: "application/octet-stream" }), filename);
     return registration("submit", expected, { method: "POST", headers: { "Idempotency-Key": requestKey }, body }, service);
   };
   const invalidKey = crypto.randomUUID();
@@ -208,6 +213,8 @@ try {
   assert.equal((await submit(422, initial, crypto.randomUUID(), faculty, false)).error, "invalid_receipt");
   const changed = await submit(409, { ...initial, edition: "Anterior" }, crypto.randomUUID(), faculty);
   assert.deepEqual(changed, { error: "review_changed", state: "rejected", status: facultyStatus });
+  assert.deepEqual(await submit(409, { ...initial, edition: "Anterior", paymentRevision: undefined },
+    crypto.randomUUID(), faculty, false), changed);
   const creates = await Promise.all([1, 2].map(() => submit([200, 201, 202], initial, facultyKey, faculty)));
   const group = creates.find(result => result.folio);
   assert.ok(group);
@@ -221,6 +228,18 @@ try {
     const sendFile = (expected, id, name) => submit(expected, data, id, service, true, name);
     const invalidFile = await sendFile(422, rejectedKey, "receipt.png");
     assert.deepEqual(invalidFile, { state: "rejected", error: "invalid_receipt" });
+    const textKey = crypto.randomUUID();
+    assert.deepEqual(await submit(422, data, textKey, service, ""), invalidFile);
+    assert.deepEqual(await submit(422, data, textKey, service, ""), invalidFile);
+    assert.deepEqual(await submit(409, data, textKey, service, "texto"), { error: "key_conflict" });
+    assert.deepEqual(await submit(409, data, textKey, service, false), { error: "key_conflict" });
+    const oldPrice = service === faculty ? { unitAmount: data.unitAmount + 1 } : { amount: data.amount + 1 };
+    for (const stale of [oldPrice, { edition: "Anterior" }, { paymentRevision: "old" }]) {
+      const result = await submit(409, { ...data, ...stale }, crypto.randomUUID(), service, true, "receipt.png");
+      assert.deepEqual(await submit(409, { ...data, ...stale }, crypto.randomUUID(), service, "texto"), result);
+      assert.deepEqual(result, { state: "rejected", error: "review_changed",
+        ...(service === faculty ? { status: facultyStatus } : {}) });
+    }
     assert.deepEqual(await sendFile(422, rejectedKey, "renamed.PNG"), invalidFile);
     assert.deepEqual(await sendFile(409, rejectedKey, "receipt.pdf"), { error: "key_conflict" });
     const unsupportedKey = crypto.randomUUID();
@@ -239,6 +258,46 @@ try {
   const added = await submit(201, expansion, expansionKey, faculty);
   assert.equal(added.folio, group.folio);
   assert.deepEqual(await lookup(expansionKey, faculty), { state: "received", ...added });
+
+  // Hold the row until the blocked reservation expires.
+  async function checkExpiryWhileLocked(row, statement) {
+    const lock = spawn("docker", ["exec", "-i", database, "psql", "-XqAt", "-U", "supabase_admin", "-d", "postgres",
+      "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "inherit"] });
+    const released = once(lock, "close");
+    const ready = createInterface({ input: lock.stdout })[Symbol.asyncIterator]();
+    lock.stdin.end(`begin;
+      set local statement_timeout='10s';
+      select 'locked' from ${row} for update;
+      do $$ begin
+        while not exists(select from pg_stat_activity where pg_backend_pid()=any(pg_blocking_pids(pid))) loop
+          perform pg_stat_clear_snapshot();
+          perform pg_sleep(0.01);
+        end loop;
+        perform pg_sleep(0.6);
+      end $$;
+      rollback;`);
+    assert.equal((await ready.next()).value, "locked");
+    changeSettings(statement);
+    assert.equal((await released)[0], 0);
+  }
+  for (const data of [initial, expansion]) {
+    const row = data === initial ? `faculty.editions where edition='${edition}'` : `faculty.groups where folio='${group.folio}'`;
+    await checkExpiryWhileLocked(row, `begin;
+      do $$
+      declare k uuid := gen_random_uuid(); claim jsonb; result jsonb;
+      begin
+        claim := faculty.reserve_submission(k,'${edition}',null,'expiry',true,null);
+        insert into storage.objects(bucket_id,name) values ('delegation-receipts',claim->>'path');
+        update delegation.submission_attempts set expires_at=clock_timestamp()+interval '500 milliseconds'
+          where api='faculty' and request_key=k;
+        result := faculty.finish_submission(k,(claim->>'ticket')::uuid,$payload$${JSON.stringify(data)}$payload$,'{}',null);
+        assert result='{"state":"rejected","error":"submission_rejected"}'::jsonb;
+        assert faculty.submission_status(k)='{"state":"rejected"}'::jsonb;
+        assert not exists(select from faculty.requests where idempotency_key=k);
+        assert (select count(*)=1 from faculty.groups where edition='${edition}');
+      end $$;
+      rollback;`);
+  }
   for (const service of ["delegation-registration", faculty]) {
     assert.equal((await registration("manual-submit", 401, { method: "POST" }, service)).error, "unauthorized");
   }
@@ -259,7 +318,9 @@ try {
   const { data: login, error: signInError } = await finance.auth.signInWithPassword({ email, password });
   assert.ifError(signInError);
   const headers = { authorization: "Bearer " + login.session.access_token };
-  await registration("manual-status", 200, { headers });
+  assert.deepEqual(await registration("manual-status", 200, { headers }), status);
+  await registration("manual-status?people=3", 400, { headers });
+  await registration("manual-status?people=1&official=yes", 400, { headers });
   await registration("manual-submit", 422, { method: "POST", headers }, faculty);
   let payment;
   for (const [view_name, folios] of [["registros", [received.folio, joint.folio]], ["delegaciones", [group.folio]]]) {
@@ -273,8 +334,42 @@ try {
   assert.ifError(issued.error);
   const codes = issued.data.codes.slice(0, 2).map(item => item.code);
   const checkCode = expected => registration("code", expected, { method: "POST", body: JSON.stringify({ code: codes[0] }) });
+  changeSettings("insert into delegation.modality_limits values ('staging-2027',1,true,'closed'),('staging-2027',2,true,'upcoming');");
+  assert.equal((await registration("status", 200)).open, true);
+  assert.deepEqual(await checkCode(422), { error: "invalid_codes" });
+  changeSettings("update delegation.modality_limits set state='waitlist' where edition='staging-2027' and official and people=2;");
+  assert.deepEqual(await checkCode(200), { ...initial.roster[0], delegationName: initial.contact.institution });
+  changeSettings("update delegation.editions set is_open=false where edition='staging-2027';");
+  assert.deepEqual(await checkCode(422), { error: "invalid_codes" });
+  changeSettings("update delegation.editions set is_open=true where edition='staging-2027'; delete from delegation.modality_limits where edition='staging-2027';");
   assert.deepEqual(await checkCode(200), { ...initial.roster[0], delegationName: initial.contact.institution });
   const officialData = { ...payload, amount: null, codes, participants: [person, person], preferences: rank(official.options) };
+  const individual = await registration("status?people=1&official=true", 200);
+  const manualOfficial = { ...payload, amount: null, codes: codes.slice(0, 1), preferences: rank(individual.options) };
+  for (const data of [officialData, manualOfficial]) {
+    const digests = await Promise.all(data.codes.map(hash));
+    const actor = data === manualOfficial ? `'${login.user.id}'` : "null";
+    const row = `delegation.official_codes where digest='${digests.toSorted().at(-1)}'`;
+    await checkExpiryWhileLocked(row, `do $$
+      declare
+        k uuid := gen_random_uuid();
+        ids text[] := array['${digests.join("','")}'];
+        claim jsonb;
+        result jsonb;
+      begin
+        claim := delegation.reserve_submission(k,'${edition}',${actor},'expiry',false,null);
+        assert claim ? 'ticket';
+        update delegation.submission_attempts set expires_at=clock_timestamp()+interval '500 milliseconds'
+          where api='delegation' and request_key=k;
+        result := delegation.finish_submission(k,(claim->>'ticket')::uuid,
+          $payload$${JSON.stringify(validateSubmission(data).data)}$payload$,ids,null);
+        assert result='{"state":"rejected","error":"submission_rejected"}'::jsonb;
+        assert delegation.reserve_submission(k,null,${actor},null,false,null)='{"state":"rejected"}'::jsonb;
+        assert not exists(select from delegation.submissions where idempotency_key=k);
+        assert (select count(*)=cardinality(ids) from delegation.official_codes
+          where digest=any(ids) and submission is null and not revoked);
+      end $$;`);
+  }
   const competitors = [crypto.randomUUID(), crypto.randomUUID()];
   const responses = await Promise.all(competitors.map(id => submit([201, 422], officialData, id, undefined, false)));
   const winner = responses.findIndex(result => result.folio);
@@ -285,12 +380,17 @@ try {
   assert.deepEqual(await submit(200, officialData, officialKey, undefined, false), approved);
   assert.deepEqual(await lookup(officialKey), { state: "received", ...approved });
   assert.equal((await checkCode(422)).error, "invalid_codes");
-  for (const [service, data] of [["delegation-registration", payload], [faculty, { ...initial, edition, paymentRevision: undefined }]]) {
+  const manualPayload = { ...payload, participants: [{ ...person, specificNeeds: "a".repeat(998) + "\r\nb" }] };
+  for (const [service, data] of [["delegation-registration", manualPayload], [faculty, { ...initial, edition }]]) {
     const manualKey = crypto.randomUUID();
     const init = { method: "POST", headers: { ...headers, "Idempotency-Key": manualKey } };
     const body = new FormData();
-    body.set("payload", JSON.stringify(data));
+    body.set("payload", JSON.stringify({ ...data, paymentRevision: undefined }));
     body.set("receipt", new Blob([receipt]), "manual.pdf");
+    const missingRevision = { method: "POST", headers: { ...headers, "Idempotency-Key": crypto.randomUUID() }, body };
+    assert.deepEqual(await registration("manual-submit", 422, missingRevision, service),
+      { state: "rejected", error: "invalid_submission" });
+    body.set("payload", JSON.stringify(data));
     const manual = await registration("manual-submit", 201, { ...init, body }, service);
     assert.deepEqual(await registration("manual-submission-status", 200, init, service), { state: "received", ...manual });
     assert.deepEqual(await registration("manual-submit", 200, { ...init, body }, service), manual);
@@ -320,6 +420,8 @@ try {
       assert (select count(*)=3 from faculty.requests);
       assert (select count(*)=2 from faculty.groups);
       assert (select count(*)=4 from delegation.submissions);
+      assert exists(select from delegation.submissions
+        where payload#>>'{participants,0,specificNeeds}'=repeat('a',998)||chr(10)||'b');
       assert (select count(*)=5 from mail.jobs where kind='registration');
       assert (select count(*)=2 from mail.jobs where kind='faculty');
       assert (select count(*)=7 from storage.objects where bucket_id='delegation-receipts');
@@ -354,7 +456,7 @@ try {
   assert.equal(refreshed.status.clabe, null);
   assert.equal(refreshed.status.instructions, facultyStatus.instructions);
   assert.equal((await submit(409, payload, crypto.randomUUID())).error, "review_changed");
-  changeSettings("update delegation.registration_settings set receipt_extensions='{jpeg}' where edition='staging-2027';");
+  changeSettings("update delegation.registration_settings set receipt_extensions='{jpeg}',max_receipt_bytes=1000000 where edition='staging-2027';");
   const policyChange = await submit(409, initial, crypto.randomUUID(), faculty);
   assert.equal(policyChange.error, "review_changed");
   assert.deepEqual(policyChange.status.requirements.receiptExtensions, ["jpeg"]);
@@ -365,11 +467,34 @@ try {
   const waiting = await registration("status?people=1&official=false", 200);
   assert.equal(waiting.state, "waitlist");
   assert.equal(waiting.paymentRequired, false);
+  const stalePayment = { ...payload, paymentRevision: waiting.paymentRevision };
+  assert.equal((await submit(409, stalePayment, crypto.randomUUID())).error, "review_changed");
+  assert.equal((await submit(409, stalePayment, crypto.randomUUID(), undefined, "")).error, "review_changed");
   const waitKey = crypto.randomUUID();
   const waitlisted = await submit(201, { ...payload, waitlisted: true, amount: null,
     paymentRevision: waiting.paymentRevision }, waitKey, undefined, false);
   assert.equal(waitlisted.waitlisted, true);
   changeSettings("update delegation.editions set is_open=false; update faculty.editions set is_open=false;");
+  assert.equal((await submit(409, stalePayment, crypto.randomUUID())).error, "closed");
+  assert.equal((await submit(409, initial, crypto.randomUUID(), faculty)).error, "closed");
+  assert.equal((await submit(409, stalePayment, crypto.randomUUID(), undefined, "")).error, "closed");
+  assert.equal((await submit(409, initial, crypto.randomUUID(), faculty, "")).error, "closed");
+  changeSettings("insert into delegation.modality_limits values ('staging-2027',2,false,'closed'),('staging-2027',2,true,'upcoming');");
+  const manualStatus = (count, official) => registration(`manual-status?people=${count}&official=${official}`, 200, { headers });
+  assert.deepEqual(await manualStatus(1, false), waiting);
+  assert.equal((await manualStatus(1, true)).state, "open");
+  assert.deepEqual(await manualStatus(2, false), { open: false, state: "closed" });
+  assert.deepEqual(await manualStatus(2, true), { open: false, state: "upcoming" });
+  const config = await finance.rpc("staging_panel_snapshot", { view_name: "configuracion" });
+  assert.ifError(config.error);
+  assert.deepEqual(config.data.faculty.requirements, { maxReceiptBytes: 1000000, receiptExtensions: ["jpeg"] });
+  const body = new FormData();
+  body.set("payload", JSON.stringify({ ...payload, waitlisted: true, amount: null, paymentRevision: undefined }));
+  const manualWait = await registration("manual-submit", 201, {
+    method: "POST", headers: { ...headers, "Idempotency-Key": crypto.randomUUID() }, body,
+  });
+  assert.equal(manualWait.waitlisted, true);
+  assert.equal((await registration("status", 200)).open, false);
   assert.deepEqual(await submit(200), received);
   assert.deepEqual(await submit(200, initial, facultyKey, faculty), group);
   assert.deepEqual(await lookup(waitKey), { state: "received", ...waitlisted });
@@ -386,6 +511,63 @@ try {
   changeSettings("delete from delegation.rate_limits;");
   assert.deepEqual(await lookup(key), { state: "received", ...received });
   assert.deepEqual(await lookup(facultyKey, faculty), { state: "received", ...group });
+
+  // Reproduce stored fingerprints from both earlier contracts, with registration closed.
+  const digest = await hash(receipt);
+  const fingerprint = parts => hash(JSON.stringify(parts));
+  const multiline = { ...payload, participants: [{ ...person, specificNeeds: "Uno\r\nDos" }] };
+  const previous = validateSubmission(multiline).data;
+  previous.participants[0].specificNeeds = multiline.participants[0].specificNeeds;
+  changeSettings(`
+    update delegation.submissions set fingerprint='${await fingerprint([previous, [], { extension: "pdf", digest }])}'
+        where idempotency_key='${key}';
+  `);
+  assert.deepEqual(await submit(200, multiline), received);
+  changeSettings(`
+    update delegation.submissions set fingerprint='${await fingerprint([validateSubmission(payload).data, [], digest])}'
+        where idempotency_key='${key}';
+    update faculty.requests set fingerprint='${await fingerprint([validateFaculty(initial).data, digest])}'
+        where idempotency_key='${facultyKey}';
+  `);
+  assert.deepEqual(await submit(200), received);
+  assert.deepEqual(await submit(200, initial, facultyKey, faculty), group);
+
+  const oldPerson = { firstName: "Ana", lastName: "Prueba", birthDate: "2005-05-25", email: person.email,
+    phone: person.phone, school: "Escuela", level: person.level, experience: "1–2", emergencyName: "Prueba",
+    emergencyRelation: "Madre", emergencyPhone: person.emergencyPhone, accessibility: "NA", allergies: "NA", medical: "NA" };
+  const oldData = { participants: [oldPerson], preferences, responsible: 0, startsOn: status.startsOn,
+    waitlisted: false, amount: status.amount, rulesVersion: "v1", privacyVersion: "v1", consentVersion: "v1",
+    rules: true, privacy: true, accuracy: true, medicalConsent: true, guardian: false };
+  const oldRequest = { ...oldData, codes: [] };
+  const oldOfficial = { ...oldData, participants: [oldPerson, oldPerson], amount: null };
+  const oldFaculty = { edition, unitAmount: initial.unitAmount, privacy: true, privacyVersion: "v1",
+    roster: ["Uno", "Dos", "Tres", "Cuatro"], kind: "initial", contact: initial.contact };
+  const oldExpansion = { edition, unitAmount: expansion.unitAmount, privacy: true, privacyVersion: "v1",
+    roster: ["Cinco"], kind: "expansion", folio: group.folio };
+  changeSettings(`
+    update delegation.submissions set fingerprint='${await fingerprint([oldData, [], digest])}' where idempotency_key='${key}';
+    update delegation.submissions set fingerprint='${await fingerprint([oldOfficial, await Promise.all(codes.map(hash)), null])}'
+        where idempotency_key='${officialKey}';
+    update faculty.requests set fingerprint='${await fingerprint([oldFaculty, digest])}' where idempotency_key='${facultyKey}';
+    update faculty.requests set fingerprint='${await fingerprint([oldExpansion, digest])}' where idempotency_key='${expansionKey}';
+  `);
+  assert.deepEqual(await submit(200, oldRequest), received);
+  assert.deepEqual(await submit(200, { ...oldOfficial, codes }, officialKey, undefined, false), approved);
+  assert.deepEqual(await submit(200, oldFaculty, facultyKey, faculty), group);
+  assert.deepEqual(await submit(200, { ...oldExpansion, folio: group.folio.toUpperCase() }, expansionKey, faculty), added);
+  const conflict = { error: "key_conflict" };
+  assert.deepEqual(await submit(409, { ...oldRequest, participants: [{ ...oldPerson, firstName: "Otra" }] }), conflict);
+  assert.deepEqual(await submit(409, { ...oldOfficial, codes: codes.toReversed() }, officialKey, undefined, false), conflict);
+  assert.deepEqual(await submit(409, { ...oldFaculty, roster: oldFaculty.roster.toReversed() }, facultyKey, faculty), conflict);
+  const altered = new FormData();
+  altered.set("payload", JSON.stringify(oldRequest));
+  altered.set("receipt", new Blob([receipt + "\n"]), "ficticio.pdf");
+  assert.deepEqual(await registration("submit", 409, { method: "POST", headers: { "Idempotency-Key": key }, body: altered }), conflict);
+  for (const [service, data] of [["delegation-registration", oldRequest], [faculty, oldFaculty]]) {
+    const freshKey = crypto.randomUUID();
+    assert.equal((await submit(422, data, freshKey, service)).state, "rejected");
+    assert.deepEqual(await lookup(freshKey, service), { state: "rejected" });
+  }
   console.log("Ambos registros, consultas de folio, códigos oficiales, espera y comprobante privado verificados por HTTP.");
 } finally {
   supabase("stop", "--no-backup");

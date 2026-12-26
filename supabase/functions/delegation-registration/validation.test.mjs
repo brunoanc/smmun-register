@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseSubmission } from "../_shared/submission.ts";
+import { hash } from "../_shared/intake.ts";
 import { fields, receiptType, validateSubmission } from "./validation.ts";
 
 function sample() {
@@ -30,6 +31,18 @@ test("normaliza solo los datos vigentes y exige el consentimiento general", () =
   for (const specificNeeds of [null, "a".repeat(1001)]) {
     data.participants[1].specificNeeds = specificNeeds;
     assert.equal(validateSubmission(data).field, "specificNeeds");
+  }
+});
+
+test("cuenta cada salto de línea una vez en las necesidades específicas", () => {
+  const data = sample();
+  const person = data.participants[0];
+  const firstLine = "a".repeat(998);
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    person.specificNeeds = firstLine + newline + "b";
+    assert.equal(validateSubmission(data).data.participants[0].specificNeeds, firstLine + "\nb");
+    person.specificNeeds += "c";
+    assert.deepEqual(validateSubmission(data), { error: "invalid_field", field: "specificNeeds", index: 0 });
   }
 });
 
@@ -70,9 +83,21 @@ test("el comprobante debe respetar el límite, la extensión y el formato detect
   assert.equal(await readReceipt(new File([jpeg], "archivo.jpg"), jpegOnly), null);
 });
 
+test("un comprobante de texto conserva la huella original y llega a la revisión de pago", async () => {
+  const body = new FormData();
+  body.set("payload", JSON.stringify(sample()));
+  body.set("receipt", "");
+  const parsed = await parseSubmission(new Request("https://example.invalid/submit", { method: "POST", body }), false, false);
+  assert.equal(parsed.signature, await hash(JSON.stringify(["invalid", [...body]])));
+  assert.ok(parsed.data);
+  assert.equal(parsed.file, "");
+  assert.equal(parsed.failure, undefined);
+});
+
 test("la huella de una solicitud no cambia al pasar la medianoche en Mérida", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-04-02T05:59:59Z") });
   const data = sample();
+  data.paymentRevision = "vigente";
   data.participants.push({ ...data.participants[0], birthDate: "2027-04-02" });
   const body = new FormData();
   body.set("payload", JSON.stringify(data));

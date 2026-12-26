@@ -24,19 +24,16 @@ Deno.serve(async request => {
       if (operator.error) return response({ error: operator.error }, operator.status);
       operatorId = operator.id;
     }
-    if (request.method === "GET" && operation === "manual-status") {
-      const people = url.searchParams.get("people") === "2" ? 2 : 1;
-      const [row] = await sql`select delegation.staging_manual_status(${operatorId}, ${people}) as result`;
-      return response(row.result);
-    }
-    if (request.method === "GET" && operation === "status") {
-      const people = url.searchParams.get("people");
+    if (request.method === "GET" && (operation === "manual-status" || operation === "status")) {
+      const people = url.searchParams.get("people") ?? (manual ? "1" : null);
       const official = url.searchParams.get("official") ?? "false";
       if ((people === null && url.searchParams.has("official")) ||
           (people !== null && !["1", "2"].includes(people)) || !["true", "false"].includes(official)) {
         return response({ error: "invalid_modality" }, 400);
       }
-      const [row] = await sql`select delegation.status(${edition}, ${people}, ${official === "true"}) as result`;
+      const [row] = manual
+        ? await sql`select delegation.staging_manual_status(${operatorId}, ${people}, ${official === "true"}) as result`
+        : await sql`select delegation.status(${edition}, ${people}, ${official === "true"}) as result`;
       return response(row.result);
     }
     if (request.method !== "POST" || !["code", "manual-submission-status", "submission-status", "submit", "manual-submit"].includes(operation ?? "")) {

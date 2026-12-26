@@ -118,9 +118,10 @@
             <p role="alert">No se pudo cargar esta parte del panel.</p>
             <button type="button" onclick={() => invalidateAll()}>Reintentar consulta</button>
           </section>
-        {:else}
+        {/if}
+        {#if !data.liveError || data.section === "registros" || data.section === "delegaciones"}
           {#key data.operatorId}
-            <StagingOperations {notice} clearNotice={() => { form = null; }}
+            <StagingOperations recoveryOnly={data.liveError} {notice} clearNotice={() => { form = null; }}
               permissions={data.permissions} section={data.section} snapshot={data.live} assignments={data.assignments}
               manualSettings={data.manualSettings} people={data.people} requestId={data.requestId} operatorId={data.operatorId} />
           {/key}

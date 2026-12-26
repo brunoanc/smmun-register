@@ -42,6 +42,13 @@ begin
     assert delegation.status(target)->>'state'='open';
     assert delegation.status(target,1,false)->>'clabe' is null;
     assert delegation.status(target,1,false)->>'rulesUrl'='https://example.invalid/reglamento';
+    update catalog.representations set allows_co_delegation=false where edition=target;
+    insert into delegation.modality_limits values(target,1,false,'closed'),(target,1,true,'closed');
+    assert delegation.status(target)->>'state'='waitlist';
+    assert delegation.status(target,2,false)->>'state'='waitlist';
+    update catalog.representations set allows_co_delegation=true where edition=target;
+    assert delegation.status(target)->>'state'='open';
+    delete from delegation.modality_limits where edition=target;
     insert into delegation.modality_limits values(target,1,false,'closed'),(target,2,false,'upcoming');
     assert delegation.status(target,1,false)='{"open":false,"state":"closed"}'::jsonb;
     assert delegation.status(target,2,false)->>'state'='upcoming';
@@ -52,7 +59,17 @@ begin
     assert delegation.status(target)->>'state'='upcoming';
     delete from delegation.modality_limits where edition=target;
     insert into delegation.registration_settings(edition,public_name,clabe,receipt_extensions,max_receipt_bytes)
-    values(target,target,'012345678901234567','{jpeg}',101);
+    values(target,target,'012345678901234567','{jpeg}',16);
+    begin
+        update delegation.registration_settings set max_receipt_bytes=15 where edition=target;
+        raise exception 'Límite inferior al mínimo del validador';
+    exception when check_violation then null; end;
+    update delegation.registration_settings set max_receipt_bytes=10000000 where edition=target;
+    begin
+        update delegation.registration_settings set max_receipt_bytes=10000001 where edition=target;
+        raise exception 'Límite superior al máximo del validador';
+    exception when check_violation then null; end;
+    update delegation.registration_settings set max_receipt_bytes=101 where edition=target;
     assert delegation.status(target,1,false)#>'{requirements,receiptExtensions}'='["jpeg"]'::jsonb;
     assert delegation.status(target,1,false)#>>'{requirements,maxReceiptBytes}'='101';
     assert delegation.status(target,1,false)->>'clabe'='012345678901234567';
@@ -105,6 +122,7 @@ begin
        jsonb_array_length(delegation.snapshot(target, 2)->'options') <> 1 then
         raise exception 'Una reserva no debe ocultar la opción ni ofrecer cupo';
     end if;
+    assert delegation.status(target)->>'state'='waitlist';
     result := delegation.submit(target, reference_key, 'wait', null, request, array[]::text[]);
     if result->>'error' is distinct from 'review_changed' then
         raise exception 'El nuevo estado de cupo requiere confirmación';
@@ -132,6 +150,36 @@ begin
     if (select count(*) from delegation.receipt_outbox where recipient = 'dos@example.invalid') <> 2 then
         raise exception 'Acuses duplicados o destinatario incorrecto';
     end if;
+end $$;
+
+-- Con 44 personas solo queda cupo individual, aunque haya representaciones para parejas.
+do $$
+declare
+    target constant text := 'test-delegations';
+    seat uuid;
+    registration bigint;
+begin
+    update delegation.editions set is_open=true where edition=target;
+    insert into catalog.representations(edition,committee,representation_name,representation_type,allows_co_delegation)
+    values(target,'Comité de prueba','Libre','país',true);
+    for i in 1..22 loop
+        insert into catalog.representations(edition,committee,representation_name,representation_type,allows_co_delegation)
+        values(target,'COMITÉ DE PRUEBA','Reserva '||i,'país',true) returning id into seat;
+        insert into delegation.submissions(edition,idempotency_key,fingerprint,payload,waitlisted)
+        values(target,gen_random_uuid(),'test','{}',false) returning internal_number into registration;
+        insert into delegation.placements(representation,submission,people)
+        values(seat,registration,case when i=22 then 1 else 2 end);
+        if i=21 then
+            assert delegation.status(target)->>'state'='open';
+            assert delegation.status(target,1,false)->>'state'='open';
+            assert delegation.status(target,2,false)->>'state'='waitlist';
+            insert into delegation.modality_limits values(target,1,false,'closed'),(target,1,true,'closed');
+            assert delegation.status(target)->>'state'='waitlist';
+            delete from delegation.modality_limits where edition=target;
+        end if;
+    end loop;
+    assert delegation.status(target)->>'state'='waitlist';
+    assert delegation.status(target,1,false)->>'state'='waitlist';
 end $$;
 
 rollback;

@@ -12,6 +12,15 @@ export async function panelFunction(supabase: SupabaseClient, path: string, init
   });
 }
 
+export function manualModes(supabase: SupabaseClient) {
+  return Promise.all([1, 2].flatMap(count => [false, true].map(async official => {
+    const path = `delegation-registration/manual-status?people=${count}&official=${official}`;
+    const response = await panelFunction(supabase, path).catch(() => null);
+    const status = response?.ok ? await response.json().catch(() => null) : null;
+    return { count, official, status };
+  })));
+}
+
 export function manualPayload(form: FormData) {
   const count = form.get("count") === "2" ? 2 : 1;
   const participants = Array.from({ length: count }, (_, i) => Object.fromEntries(
@@ -34,7 +43,7 @@ export function officialGroupPayload(form: FormData) {
   const lastNames = form.getAll("memberLastName");
   return {
     kind: "initial", edition: panelEdition(),
-    unitAmount: Number(form.get("unitAmount")), consent: form.has("consent"),
+    unitAmount: Number(form.get("unitAmount")), paymentRevision: form.get("paymentRevision"), consent: form.has("consent"),
     contact: Object.fromEntries(["institution", "position", "firstName", "lastName", "email", "phone"]
       .map(key => [key, form.get(key)])),
     roster: form.getAll("memberFirstName").map((firstName, i) => ({ firstName, lastName: lastNames[i] })),

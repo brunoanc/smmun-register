@@ -1,3 +1,18 @@
+export type ManualPreference = { committee: string; ids: string[] };
+
+export function manualPreferences(previous: ManualPreference[], committees: string[],
+  options: { committee: string; id: string }[],
+  limits: { maxCommitteePreferences: number; maxDelegationPreferences: number }): ManualPreference[] {
+  const ranked = previous.filter(choice => committees.includes(choice.committee));
+  return committees.slice(0, limits.maxCommitteePreferences).map((_, index) => {
+    const choice = ranked[index];
+    if (!choice) return { committee: "", ids: [] };
+    const available = new Set(options.filter(option => option.committee === choice.committee).map(option => option.id));
+    const ids = choice.ids.filter(id => available.has(id)).slice(0, limits.maxDelegationPreferences);
+    return { committee: choice.committee, ids };
+  });
+}
+
 // A restored page can be older than the unresolved submission in this tab.
 export function reserveManualSubmission(storage: Storage, name: string, reference: string) {
   const existing = storage.getItem(name);
