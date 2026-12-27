@@ -282,6 +282,9 @@ test("El alta manual conserva el orden de las preferencias disponibles antes de 
     { committee: "Otro", id: "d" },
   ];
   const limits = { maxCommitteePreferences: 2, maxDelegationPreferences: 2 };
+  const both = [...options, { committee: "Corte IDH", id: "victimas" }];
+  assert.deepEqual(manualPreferences(previous, ["Corte IDH"], both, limits),
+    [{ committee: "Corte IDH", ids: ["victimas"] }]);
   const choices = manualPreferences(previous, ["Corte IDH", "OMS", "Otro"], options, limits);
   assert.deepEqual(choices, [
     { committee: "Corte IDH", ids: ["estado"] },

@@ -174,7 +174,7 @@ function preferencesFor({ options, requirements }, preferred) {
   return [...Map.groupBy(options, option => option.committee)]
     .slice(0, requirements.maxCommitteePreferences)
     .map(([committee, choices]) => ({
-      committee, ids: choices.slice(0, requirements.maxDelegationPreferences).map(option => option.id),
+      committee, ids: choices.slice(0, committee === "Corte IDH" ? 1 : requirements.maxDelegationPreferences).map(option => option.id),
     }));
 }
 

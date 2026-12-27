@@ -1,6 +1,6 @@
 # Sincronización del catálogo de Google Sheets a Supabase
 
-El registro ordena hasta `maxDelegationPreferences` representaciones disponibles de cada comité, también en Corte IDH. Las reservas provisionales siguen visibles. Los roles agotados o deshabilitados dejan de aparecer. Las preferencias históricas se conservan.
+El registro ordena hasta `maxDelegationPreferences` representaciones disponibles de cada comité salvo Corte IDH. En Corte IDH solo se permite el registro individual y se elige un único rol. Ambos roles siguen visibles al agotarse, sin crear cupo adicional. Un rol deshabilitado sin completar su cupo permanece oculto. Las reservas provisionales siguen visibles. Las preferencias históricas se conservan.
 
 El catálogo de registro combina los UUID y nombres completos de la hoja con `catalog.committee_labels` (sigla, nombre completo y emoji) y `catalog.representation_labels` (nombre completo, abreviación y emoji). Revisa estas tablas al añadir o renombrar filas, especialmente las banderas y los nombres cortos de países. Sin una etiqueta específica se conserva el nombre de la hoja y se usa el emoji de la categoría o el comité.
 

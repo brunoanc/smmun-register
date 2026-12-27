@@ -162,8 +162,8 @@
           {@const options = catalog.options.filter(option => option.committee === choice.committee)}
           {#key choice.committee}
             {@const isCourt = choice.committee === "Corte IDH"}
-            {#each options.slice(0, catalog.requirements.maxDelegationPreferences) as _, rank (rank)}
-              <label>{isCourt ? "Rol " + (rank + 1) : `Representación ${rank + 1}`}
+            {#each options.slice(0, isCourt ? 1 : catalog.requirements.maxDelegationPreferences) as _, rank (rank)}
+              <label>{isCourt ? "Rol" : `Representación ${rank + 1}`}
                 <select name={"option" + i} bind:value={choice.ids[rank]} required>
                   <option value="">{isCourt ? "Elegir rol" : "Elegir representación"}</option>
                   {#each options as option (option.id)}

@@ -8,7 +8,8 @@ export function manualPreferences(previous: ManualPreference[], committees: stri
     const choice = ranked[index];
     if (!choice) return { committee: "", ids: [] };
     const available = new Set(options.filter(option => option.committee === choice.committee).map(option => option.id));
-    const ids = choice.ids.filter(id => available.has(id)).slice(0, limits.maxDelegationPreferences);
+    const limit = choice.committee === "Corte IDH" ? 1 : limits.maxDelegationPreferences;
+    const ids = choice.ids.filter(id => available.has(id)).slice(0, limit);
     return { committee: choice.committee, ids };
   });
 }

@@ -1,6 +1,21 @@
 begin;
 do $$
 declare
+    client text := gen_random_uuid()::text;
+begin
+    insert into delegation.rate_limits(actor,window_start,attempts) values
+        (client,statement_timestamp()-interval '61 minutes',5),
+        (client,statement_timestamp()-interval '1 hour',3),
+        (client,statement_timestamp(),1);
+    perform delegation.orphaned_receipts();
+    assert (select array_agg(attempts order by window_start) from delegation.rate_limits
+        where actor=client)=array[3,1];
+end $$;
+rollback;
+
+begin;
+do $$
+declare
     key uuid := gen_random_uuid();
     ticket uuid;
     claim jsonb;
