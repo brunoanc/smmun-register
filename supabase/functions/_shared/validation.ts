@@ -14,3 +14,7 @@ export function receiptType(bytes: Uint8Array) {
       new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true) + 8 === bytes.length) return "image/webp";
   return null;
 }
+
+export function receiptExtension(file: File) {
+  return /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
+}

@@ -13,7 +13,7 @@ export type Operation = "batch" | "reserve" | "confirm";
 export type Simulation = (op: Operation, row?: Registration, destination?: string, reason?: string) => void;
 
 export function canBatch(row: Registration) {
-  return row.status === "approved" && !row.cancelled && !row.representation && row.preferences.length > 0;
+  return row.status === "approved" && !row.cancelled && !row.batchHeld && !row.representation && row.preferences.length > 0;
 }
 
 export function catalog(data: Desk) {

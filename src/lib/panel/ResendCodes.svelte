@@ -29,12 +29,14 @@
     Disponible: info?.codes.filter(c => c.status === "Disponible").length ?? 0,
     Utilizado: info?.codes.filter(c => c.status === "Utilizado").length ?? 0,
     Revocado: info?.codes.filter(c => c.status === "Revocado").length ?? 0,
+    "Nombre pendiente": info?.codes.filter(c => c.status === "Nombre pendiente").length ?? 0,
   });
   const latest = $derived(info?.history[0]);
   const normalize = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const visible = $derived(info?.codes.filter(c => (!onlyPayment || c.current) &&
     (!filter || c.status === filter) && normalize(c.name).includes(normalize(query))) ?? []);
   const hold = $derived(!info?.enabled ? "Envíos desactivados para este grupo o entorno."
+    : info.hold === "names" ? "Hay un envío en espera hasta que se verifiquen los nombres pendientes de esta delegación."
     : info.hold === "pending" ? "Hay un envío en curso. El reenvío se habilitará cuando termine la espera."
     : info.hold === "recent" ? "Envío reciente. Espera un minuto antes de reenviar."
     : !counts.Disponible ? "No quedan códigos disponibles."
@@ -143,6 +145,9 @@
       {#each [["Pagados", info.codes.length], ["Disponibles", counts.Disponible], ["Utilizados", counts.Utilizado], ["Revocados", counts.Revocado]] as metric (metric[0])}
         <div><dt>{metric[0]}</dt><dd>{metric[1]}</dd></div>
       {/each}
+      {#if counts["Nombre pendiente"]}
+        <div><dt>Nombres pendientes</dt><dd>{counts["Nombre pendiente"]}</dd></div>
+      {/if}
     </dl>
     <div class="delivery">
       <div>
@@ -186,7 +191,7 @@
           {#each visible as item (item.id)}
             <tr>
               <td>{item.name}{#if item.current}<small>Este pago</small>{/if}</td>
-              <td>{item.recoverable ? "••••••" : "Sin original"}</td>
+              <td>{item.status !== "Disponible" ? "—" : item.recoverable ? "••••••" : "Sin original"}</td>
               <td><span class="badge" class:ok={item.status === "Disponible"}>{item.status}</span></td>
               <td>
                 {#if item.status === "Disponible" && item.recoverable}
@@ -204,7 +209,8 @@
     </div>
     <dialog bind:this={confirmBox} aria-labelledby="confirm-title" oncancel={e => { if (saving) e.preventDefault(); }}>
       <h3 id="confirm-title">Reenviar códigos · {info.name}</h3>
-      <p>Se enviarán <strong>{counts.Disponible} códigos disponibles</strong> a <strong>{info.recipient}</strong>, incluidas las ampliaciones. Se conservan los códigos originales.</p>
+      <p>{#if counts.Disponible === 1}Se enviará <strong>1 código disponible</strong>{:else}Se enviarán <strong>{counts.Disponible} códigos disponibles</strong>{/if}
+        a <strong>{info.recipient}</strong>, incluidas las ampliaciones. Se conservan los códigos originales.</p>
       <p>{latest ? "Última solicitud · " + date.format(new Date(latest.time)) : "Sin envíos anteriores"}</p>
       {#if demo}<p>Simulación sin envío real.</p>{/if}
       <footer>
@@ -224,7 +230,7 @@
   form label, .filters input[type=search] { flex:1; min-width:min(190px,100%); }
   form input { display:block; width:100%; }
   small, dt { color:#555f78; font-size:12px; }
-  .group-mail dl { display:grid; grid-template-columns:repeat(4,1fr); margin:14px 0; gap:8px; padding:0; background:transparent; }
+  .group-mail dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); margin:14px 0; gap:8px; padding:0; background:transparent; }
   dl div { padding:10px; border-left:3px solid #00608a; background:#f3f7fb; }
   dl div:nth-child(2) { border-color:#11815d; }
   dd { font-size:22px; font-weight:750; }

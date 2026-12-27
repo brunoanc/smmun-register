@@ -39,15 +39,40 @@ Deno.serve(async request => {
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(8000),
     });
     if (request.method === "GET") {
-      const result = await admin("/users?page=1&per_page=100");
-      if (!result.ok) return response({ error: "unavailable" }, 503);
-      const { users }: { users: Staff[] } = await result.json();
-      return response(users.filter(user => user.id === actor.id || managed(user) || (canRecover && panelAccount(user))).map(user => ({
-        id: user.id, email: user.email, role: user.app_metadata?.panel_role,
-        self: user.id === actor.id, suspended: suspended(user),
-        canRecover: canRecover && panelAccount(user) && !suspended(user),
-        canManage: user.id !== actor.id && managed(user),
-      })));
+      const perPage = 100;
+      const listAccounts = async () => {
+        const accounts = [];
+        const seen = new Set<string>();
+        let total: number | undefined;
+        for (let page = 1; ; page++) {
+          const result = await admin(`/users?page=${page}&per_page=${perPage}`);
+          if (!result.ok) return response({ error: "unavailable" }, 503);
+          const { users }: { users: Staff[] } = await result.json();
+          const count = result.headers.get("x-total-count");
+          if (count !== null) {
+            total ??= Number(count);
+            if (Number(count) !== total) return null;
+          }
+          if (total !== undefined && users.length !== Math.min(perPage, total - seen.size)) return null;
+
+          for (const user of users) {
+            if (seen.has(user.id)) return null;
+            seen.add(user.id);
+            const self = user.id === actor.id;
+            const canManage = !self && managed(user);
+            const eligible = canRecover && panelAccount(user);
+            if (!self && !canManage && !eligible) continue;
+            const isSuspended = suspended(user);
+            accounts.push({
+              id: user.id, email: user.email, role: user.app_metadata?.panel_role,
+              self, suspended: isSuspended, canRecover: eligible && !isSuspended, canManage,
+            });
+          }
+          if (users.length < perPage || seen.size === total) return response(accounts);
+        }
+      };
+      // Account changes can shift page boundaries. Retry an inconsistent listing once.
+      return await listAccounts() ?? await listAccounts() ?? response({ error: "unavailable" }, 503);
     }
     if (request.method !== "POST") return response({ error: "method" }, 405);
     const body = await request.text();

@@ -1,17 +1,19 @@
+import type { ReceiptRequirements } from "./manual-receipt";
 import type { Section } from "./navigation";
 import type { Row, Table } from "./tables";
 
 export type Registration = {
-  folio: string; received: string; status: string | null; people: string[]; responsible: number;
-  official: boolean; waitlisted: boolean; checked: boolean; cancelled: boolean;
+  folio: string; received: string; status: string | null; people: string[]; responsible: number | null;
+  official: boolean; waitlisted: boolean; batchHeld?: boolean; checked: boolean; cancelled: boolean;
   preferences: { committee: string; ids: string[] }[];
   representation: string | null; confirmed: boolean | null;
 };
 export type Group = {
   folio: string; cancelled_at: string | null; codes_used: number; codes_issued: number; registered: number;
   contact: { firstName: string; lastName: string; institution: string };
-  requests: { id: string; kind: string; roster: string[]; payment_status: string }[] | null;
+  requests: { id: string; kind: string; roster: string[]; roster_members: { firstName: string; lastName: string }[] | null; payment_status: string }[] | null;
 };
+export const missingRosterNames = "Para aprobar este pago, primero hay que verificar los nombres y apellidos de todos los integrantes de la delegación.";
 export type Payment = { folio: string; group?: string; status: string; amount: number; receipt: boolean;
   people: number; kind?: "initial" | "expansion"; ownerName?: string; registration?: Registration; institution?: Group };
 export type PaymentLists = { participants: Payment[]; faculty: Payment[] };
@@ -22,8 +24,9 @@ export type Staff = {
 export type Audit = { id: number; at: string; operation: string; actor: string; subject: string; owner?: string; folio?: string; detail?: object };
 export type Config = {
   delegations: { is_open: boolean; individual_amount: number | null; pair_amount: number | null; starts_on: string;
-    rules_url: string; privacy_url: string };
-  faculty: { is_open: boolean; unit_amount: number | null; privacy_version: string | null; privacy_url: string | null };
+    rules_url: string | null; privacy_url: string | null };
+  faculty: { is_open: boolean; unit_amount: number | null; privacy_url: string | null;
+    instructions: string | null; clabe: string | null; paymentRevision: string; requirements: ReceiptRequirements };
 };
 export type AssignmentStatus = {
   pending: number;
@@ -65,6 +68,8 @@ const auditActions: Record<string, string> = {
   waitlist_note: "Seguimiento de vacante", manual_intake: "Alta manual",
 };
 const date = new Intl.DateTimeFormat("es-MX", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Mexico_City" });
+export const rankSummary = (ranks: number[]) =>
+  "Por comité preferido " + ranks.map((total, i) => `${total} en ${i + 1}.º`).join(", ");
 export const dateLabel = (value: string) => date.format(new Date(value));
 export const auditLabel = (operation: string) => auditActions[operation] ?? operation;
 export function pesosToCents(value: FormDataEntryValue | null) {
@@ -82,7 +87,7 @@ export const paymentKind = (row: Payment) => row.kind === "initial" ? "Colectivo
   : row.kind === "expansion" ? "Ampliación" : modality(row.people);
 export const periodLabel = (open: boolean) => open ? "Abierto" : "Cerrado";
 
-const responsibleName = (row: Registration) => row.people[row.responsible] || row.people[0];
+const responsibleName = (row: Registration) => row.responsible == null ? row.people.join(", ") : row.people[row.responsible] || row.people[0];
 
 export function withPaymentOwners(payments: PaymentLists, registrations: Registration[], groups: Group[] = []): PaymentLists {
   const records = new Map(registrations.map(row => [row.folio, row]));
@@ -120,7 +125,7 @@ export function paymentTable(payments: {
   id: string; record: NonNullable<Row["record"]>; kind: string; people: number; status: string; amount: string;
 }[]): Table {
   return {
-    columns: ["Pago", "Expediente", "Concepto", "Personas", "Estado", "Importe esperado (MXN)", "Responsable o institución"],
+    columns: ["Pago", "Expediente", "Concepto", "Personas", "Estado", "Importe esperado (MXN)", "Participantes o institución"],
     rows: payments.map(({ id, record, kind, people, status, amount }) => ({
       id, record, search: record.name,
       cells: [id, record.folio, kind, String(people), status, amount, record.name || "Sin identificar"],
@@ -129,6 +134,15 @@ export function paymentTable(payments: {
     })),
     filters: { estado: "Estado", tipo: "Concepto" },
   };
+}
+
+export function documentUrl(path: string | null, website: string) {
+  if (!path || /[\\\s]/.test(path)) return null;
+  if (/^https?:\/\//i.test(path) && URL.canParse(path)) return path;
+  if (!path.startsWith("/") || path.startsWith("//")) return null;
+
+  const url = URL.parse("." + path, website.replace(/\/?$/, "/"));
+  return url && ["http:", "https:"].includes(url.protocol) ? url.href : null;
 }
 
 export const configRows = (data: Config) => [
@@ -149,12 +163,13 @@ export function stagingTable(section: Section, data: unknown): Table {
     case "asignaciones":
     case "espera": {
       const rows = data as Registration[];
-      return table(["Folio", "Responsable", section === "espera" ? "Recepción" : "Modalidad", "Pago",
+      return table(["Folio", "Participantes", section === "espera" ? "Recepción" : "Modalidad", "Pago",
         section === "registros" ? "Registro" : "Asignación"],
         rows.map(row => {
           const category = modality(row.people.length);
           const status = section === "registros" ? (row.cancelled ? "Cancelado" : "Recibido") : assignmentLabel(row);
           const queue = row.cancelled ? "Cancelada" : row.representation ? "Asignada"
+            : row.batchHeld ? "En espera"
             : section === "asignaciones" && row.status === "approved" && row.checked ? "Revisión manual"
             : section === "asignaciones" && row.status !== "approved" ? "En espera"
             : !row.preferences.length ? "Revisión manual" : row.status === "approved" && !row.checked ? "Elegible"
@@ -181,7 +196,11 @@ export function stagingTable(section: Section, data: unknown): Table {
       return paymentTable([...payments.faculty, ...payments.participants].map(row => ({
         id: row.folio, kind: paymentKind(row), people: row.people,
         status: paymentStatus[row.status] ?? "—", amount: money(row.amount),
-        record: { section: row.group ? "delegaciones" : "registros", folio: row.group ?? row.folio, name: row.ownerName },
+        record: {
+          section: row.group ? "delegaciones" : "registros", folio: row.group ?? row.folio, name: row.ownerName,
+          ...(row.status === "in_review" && row.institution?.requests?.find(r => r.id === row.folio)?.roster_members === null
+            ? { namesPending: true } : {}),
+        },
       })));
     }
     case "catalogo":

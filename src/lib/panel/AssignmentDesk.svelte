@@ -5,7 +5,7 @@
   import { onMount, tick } from "svelte";
   import { panelLink } from "./links";
   import { canBatch, catalog, mailStates, type Desk, type Operation, type Simulation } from "./assignments";
-  import { dateLabel, exportTable, paymentStatus, stagingTable } from "./staging-presentation";
+  import { dateLabel, exportTable, paymentStatus, rankSummary, stagingTable } from "./staging-presentation";
   import Listing from "./Listing.svelte";
   import RunHistory from "./RunHistory.svelte";
 
@@ -158,7 +158,7 @@
   {#if !row && message}<p role="status">{message}</p>{/if}
   {#if run}
     <p class="summary"><strong>Lote {run.id}</strong> · {run.examined} revisados · {run.placed} {run.placed === 1 ? "propuesta" : "propuestas"}
-      {#if run.ranks} · Por comité preferido {run.ranks[0]} en 1.º, {run.ranks[1]} en 2.º y {run.ranks[2]} en 3.º{/if}
+      {#if run.ranks} · {rankSummary(run.ranks)}{/if}
       · {run.examined - run.placed} sin plaza
       {#if unresolved.length}
         <button class="textbtn" onclick={() => {

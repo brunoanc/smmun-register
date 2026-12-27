@@ -11,10 +11,10 @@ La tabla madre `catalog.representations` vive en un esquema privado. La carga ma
 | Componente | Función | Estado |
 | --- | --- | --- |
 | Google Sheets | Preparar las cuatro columnas de catálogo. | Definido. |
-| PostgreSQL en Supabase | Mantener catálogo, disponibilidad, registros y asignaciones. | Catálogo e importador CSV locales. Registros y asignaciones en diseño. |
+| PostgreSQL en Supabase | Mantener catálogo, disponibilidad, registros y asignaciones. | Migraciones y pruebas locales de registro y asignación. |
 | SvelteKit y TypeScript | Continuar con la tecnología y la identidad visual del sitio. | Portada estática y entorno de desarrollo configurados. |
-| API de recepción | Validar solicitudes en servidor y guardar su aceptación con idempotencia. | Diseño pendiente. Edge Functions o FastAPI como puente son opciones. |
-| Archivos y entregas | Guardar comprobantes en Storage privado y procesar correos de forma durable, si forman parte del flujo nuevo. | Storage, Queues, Cron y Resend son propuestas. |
+| API de recepción | Validar solicitudes en servidor y guardar su aceptación con idempotencia. | Edge Functions de delegaciones y faculty con reserva de claves en PostgreSQL. |
+| Archivos y entregas | Guardar comprobantes en Storage privado y procesar correos. | Cola transaccional en PostgreSQL y trabajador de correo y limpieza. |
 | Panel interno | Dar a Finanzas una vista de registros y asignaciones. | Catálogo autenticado disponible en desarrollo. Ampliación acordada. |
 
 ## Asignaciones de SMMUN 2027
@@ -26,10 +26,10 @@ La especificación acordada el 23 de noviembre de 2026 incorpora registros y asi
 El desarrollo usa el panel autenticado contra staging desde el origen fijo de Vite. La portada se prerenderiza para la publicación estática. El servidor local de Python y la función de lectura comparten una consulta SQL con los permisos del invocante. El operador activa o pausa el único trabajo de catálogo del proyecto y registra su edición en la misma transacción. Así el lector puede distinguir un atraso de una pausa sin obtener acceso a Cron o a Vault.
 
 - La apertura del formulario y la aceptación de solicitudes deben respetar la configuración de la edición. El servidor aplica la regla aunque la interfaz tenga un estado desactualizado.
-- Si la recepción inicia entregas asíncronas, la aceptación, la idempotencia y el trabajo pendiente se confirman en una sola transacción. Correos y exportaciones siguen su propio estado y se pueden recuperar por separado.
-- Storage y PostgreSQL tienen operaciones separadas. El flujo de carga necesita reconciliar fallos parciales y limpiar archivos sin registro asociado.
+- La aceptación, el folio, la lista de espera, el consumo de códigos, la referencia al archivo y la cola de correo se confirman en una sola transacción. La fila confirmada conserva la clave y el resultado. La asignación posterior consume el cupo.
+- La [reserva de envío](delegation-registration.md#envíos-y-recuperación) protege el archivo durante la carga. La transacción comprueba que exista en Storage. El trabajador limpia los archivos huérfanos.
 - El catálogo puede exponer un subconjunto de campos de lectura. Para registros, comprobantes y asignaciones internas, se proponen permisos explícitos y mínimo privilegio. Aplicar RLS a las tablas de esquemas expuestos y reservar credenciales privilegiadas al servidor. [Seguridad de la API de Supabase](https://supabase.com/docs/guides/api/securing-your-api)
-- Si se conserva la compilación estática de SvelteKit, los formularios envían las solicitudes a una API externa. El runtime para la recepción queda por decidir. [Prerendering de SvelteKit](https://svelte.dev/docs/kit/page-options#prerender)
+- El sitio estático envía los formularios a las Edge Functions de Supabase. [Prerendering de SvelteKit](https://svelte.dev/docs/kit/page-options#prerender)
 
 ## Despliegue del sitio público y del panel · 28 de noviembre de 2026
 
@@ -63,10 +63,10 @@ El Resumen compartido por la demo y Finanzas en staging coloca primero el avance
 
 La corrección de nombres se limita a operadores de Finanzas de la edición de ensayo. `staging_correct_name` bloquea la solicitud y contrasta el nombre visible antes de reemplazar únicamente nombres y apellidos del participante seleccionado. Un cambio concurrente obliga a recargar el expediente. El historial conserva el folio y la posición del integrante, sin copiar los nombres. La huella de recepción, los códigos, el pago y la plaza se conservan. La operación requiere la migración `20261213015000_staging_correct_name.sql`.
 
-La interfaz edita tarifas en pesos. El servidor usa los campos con sufijo `_mxn` y convierte las partes enteras y decimales a centavos para conservar el contrato de PostgreSQL y evitar conversiones ambiguas desde formularios antiguos. El alta consulta la disponibilidad de las dos modalidades para conservar a los participantes en memoria al cambiar entre ellas.
+La interfaz edita tarifas en pesos. El servidor usa los campos con sufijo `_mxn` y convierte las partes enteras y decimales a centavos para conservar el contrato de PostgreSQL y evitar conversiones ambiguas desde formularios antiguos. El alta consulta las cuatro combinaciones de tamaño y pertenencia oficial. El panel conserva los datos de los participantes al cambiar de modalidad.
 
 Cuando se abre un pago relacionado, el listado conserva búsqueda, filtros y posición en memoria para regresar al folio. No se persisten nombres en la dirección ni en almacenamiento del navegador. La demo sigue simulando resultados y la confirmación de un pago no equivale a una asignación.
 
 El panel usa operaciones de PostgreSQL restringidas a la edición sintética y comprueba el permiso vigente de Finanzas en Supabase Auth. Los comprobantes privados se firman por 60 segundos. El alta manual pasa por la validación de delegaciones, conserva la idempotencia y permite admitir un envío interno durante un cierre público. El estado de apertura que ven las solicitudes concurrentes se mantiene cerrado durante el alta manual.
 
-El panel limita a 4 MB el comprobante del alta manual en el formulario y en el servidor. La carga pasa por una función de Vercel y necesita margen para los campos y el formato multipart. Los formularios públicos envían sus comprobantes directamente a Supabase y aplican su límite propio. [Límite del cuerpo de la petición en Vercel](https://vercel.com/docs/functions/limitations#request-body-size)
+Ambos formularios de alta manual aplican las extensiones y el tamaño máximo de la edición. El panel limita además el comprobante a 4 MB en el formulario y en el servidor. La carga pasa por una función de Vercel y necesita margen para los campos y el formato multipart. Los formularios públicos envían sus comprobantes directamente a Supabase y aplican su límite propio. [Límite del cuerpo de la petición en Vercel](https://vercel.com/docs/functions/limitations#request-body-size)
