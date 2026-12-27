@@ -98,20 +98,18 @@ do $test$
 declare
     staff uuid := gen_random_uuid();
     key uuid := gen_random_uuid();
-    data jsonb := '{"edition":"staging-2027","kind":"initial","privacy":true,"privacyVersion":"v1",
-        "unitAmount":10000,"contact":{"institution":"Prueba"},"roster":["Una persona"]}';
+    data jsonb := '{"edition":"staging-2027","kind":"initial","consent":true,
+        "unitAmount":10000,"contact":{"institution":"Prueba"},"roster":[{"firstName":"Una","lastName":"persona"}]}';
     result jsonb;
     request_id uuid;
 begin
     if has_function_privilege('authenticated','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
        or has_function_privilege('anon','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
-       or not has_function_privilege('faculty_intake','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
+       or has_function_privilege('faculty_intake','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
         then raise exception 'Permisos de alta incorrectos'; end if;
     insert into faculty.editions values ('staging-2027',true,10000,'Prueba','https://example.test','v1');
-    begin
-        perform faculty.submit('staging-2027',gen_random_uuid(),'public','faculty/public',data);
-        raise exception 'Alta pública con una persona';
-    exception when check_violation then null; end;
+    assert faculty.submit('staging-2027',gen_random_uuid(),'public','faculty/public',
+        data || '{"edition":"SMMUN 2027 · Prueba"}')->>'error'='review_changed';
     update faculty.editions set is_open=false where edition='staging-2027';
     begin
         perform faculty.staging_manual_submit(staff,key,'test','faculty/'||gen_random_uuid(),data);
@@ -129,6 +127,15 @@ begin
     select id into strict request_id from faculty.requests where manual_actor=staff and people=1
         and expected_amount=10000 and payment_status='in_review';
     if exists(select from delegation.official_codes where faculty_request_id=request_id) then raise exception 'Emisión prematura'; end if;
+    begin
+        update faculty.requests set roster_members=null where id=request_id;
+        assert public.staging_panel_snapshot('delegaciones') @>
+            jsonb_build_array(jsonb_build_object('requests',jsonb_build_array(jsonb_build_object('id',request_id,'roster_members',null))));
+        perform public.staging_panel_action('faculty_approve', request_id::text);
+        raise exception 'Aprobación sin nombres verificados';
+    exception when raise_exception then
+        if sqlerrm <> 'missing_roster_names' then raise; end if;
+    end;
     -- A missing active key must roll back both issuance and the payment.
     begin
         update vault.secrets set name='test_archived_finance_key' where name='staging_finance_active';
@@ -146,6 +153,7 @@ begin
         or public.staging_finance_codes(request_id)->0->>'status' is distinct from 'Disponible'
         then raise exception 'Consulta o reintento incorrecto'; end if;
     reset role;
+    assert exists(select from delegation.official_codes where faculty_request_id=request_id and first_name='Una' and last_name='persona');
     if not exists(select from delegation.panel_audit where actor=staff and operation='faculty_codes'
         and subject=request_id::text and detail='{}') then raise exception 'Falta auditoría'; end if;
     begin

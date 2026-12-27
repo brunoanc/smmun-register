@@ -17,7 +17,7 @@ export type MailEvent = {
 };
 export type Overview = {
   group: string; name: string; recipient: string; enabled: boolean;
-  hold: "pending" | "recent" | null; codes: Member[]; history: MailEvent[];
+  hold: "pending" | "recent" | "names" | null; codes: Member[]; history: MailEvent[];
 };
 
 export async function financeAction(operation: string, target: Record<string, string>) {

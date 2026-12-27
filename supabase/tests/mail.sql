@@ -14,6 +14,9 @@ declare
     folio_group uuid;
     payment uuid;
     first_payment uuid;
+    approval uuid;
+    legacy uuid;
+    deferred uuid;
     job jsonb;
     original jsonb;
     result jsonb;
@@ -61,10 +64,12 @@ begin
     insert into faculty.groups(edition,contact) values('staging-2027','{"email":"faculty@example.test"}')
     returning id,folio into institution,folio_group;
     for i in 1..2 loop
-        insert into faculty.requests(edition,group_id,kind,roster,unit_amount,privacy_version,receipt_path,idempotency_key,fingerprint)
+        insert into faculty.requests(edition,group_id,kind,roster,roster_members,unit_amount,consent,receipt_path,idempotency_key,fingerprint)
         values('staging-2027',institution,case i when 1 then 'initial' else 'expansion' end,
             array(select 'Persona '||n from generate_series(1,case i when 1 then 20 else 5 end) n),
-            10000,'v1','test/'||i,gen_random_uuid(),'test') returning id into payment;
+            (select jsonb_agg(jsonb_build_object('firstName','Persona','lastName',n::text) order by n)
+                from generate_series(1,case i when 1 then 20 else 5 end) n),
+            10000,true,'test/'||i,gen_random_uuid(),'test') returning id into payment;
         if i=1 then first_payment:=payment; end if;
         insert into faculty.receipt_outbox(request_id) values(payment);
         job:=mail.claim('staging-2027','test');
@@ -74,7 +79,24 @@ begin
         perform public.staging_panel_action('faculty_approve',payment::text);
         assert public.resend_faculty_codes(payment,gen_random_uuid(),true,20)='duplicate';
         assert public.faculty_mail_overview(payment,true)->>'hold'='pending';
+        select id into strict approval from mail.jobs j where j.kind='approval' and j.group_id=institution and j.state='pending';
+        if i=1 then
+            update delegation.official_codes set first_name=null,last_name=null where faculty_request_id=payment;
+            assert mail.claim('staging-2027','test') is null;
+            assert public.faculty_mail_overview(payment,true)->>'hold'='names';
+            insert into delegation.receipt_outbox(submission,recipient) values(person,'a@example.test');
+            job:=mail.claim('staging-2027','test');
+            assert job->>'kind'='registration';
+            perform mail.finish((job->>'id')::uuid,1,'accepted','other',null);
+            update delegation.official_codes set first_name='Persona',last_name='1'
+                where faculty_request_id=payment and roster_name='Persona 1';
+            assert mail.claim('staging-2027','test') is null;
+            assert (select state='pending' and attempts=0 and started_at is null from mail.jobs where id=approval);
+            update delegation.official_codes set first_name='Persona',last_name=split_part(roster_name,' ',2)
+                where faculty_request_id=payment and first_name is null;
+        end if;
         job:=mail.claim('staging-2027','test');
+        assert job->>'id'=approval::text and job->>'attempt'='1';
         assert public.resend_faculty_codes(payment,gen_random_uuid(),true,20)='duplicate';
         assert job->>'kind'='approval' and jsonb_array_length(job->'codes')=(case i when 1 then 20 else 5 end);
         assert job->'codes' @> (result->'codes');
@@ -86,11 +108,21 @@ begin
     update delegation.official_codes set submission=person where faculty_request_id=first_payment
         and roster_name in ('Persona 1','Persona 2','Persona 3');
     update delegation.official_codes set revoked=true where faculty_request_id=first_payment and roster_name='Persona 4';
+    update delegation.official_codes set first_name=null,last_name=null
+        where faculty_request_id=first_payment and roster_name='Persona 6' returning display_id into strict deferred;
     set local role authenticated;
     job:=public.faculty_mail_overview(folio_group,false);
     reset role;
     assert jsonb_array_length(job->'codes')=25 and jsonb_array_length(job->'history')=2;
-    assert jsonb_array_length(jsonb_path_query_array(job,'$.codes[*] ? (@.status == "Disponible")'))=21;
+    assert jsonb_array_length(jsonb_path_query_array(job,'$.codes[*] ? (@.status == "Disponible")'))=20;
+    assert job->'codes' @> '[{"name":"Persona 6","status":"Nombre pendiente","recoverable":false}]';
+    assert public.staging_finance_codes(first_payment) @> '[{"name":"Persona 6","status":"Nombre pendiente","code":null}]';
+    begin
+        perform public.faculty_copy_code(folio_group,false,deferred);
+        raise exception 'deferred code was disclosed';
+    exception when raise_exception then
+        if sqlerrm <> 'code_unavailable' then raise; end if;
+    end;
     assert not (job->'codes'->0 ? 'code');
     begin
         perform public.faculty_copy_code(folio_group,false,(select display_id from delegation.official_codes where submission=person limit 1));
@@ -101,12 +133,13 @@ begin
     assert public.faculty_copy_code(folio_group,false,(select display_id from mail.available where faculty_request_id=payment limit 1))
         in (select value->>'code' from jsonb_array_elements(result->'codes'));
     set local role authenticated;
-    assert public.resend_faculty_codes(folio_group,gen_random_uuid(),false,22)='changed';
-    assert public.resend_faculty_codes(folio_group,gen_random_uuid(),false,21)='queued';
-    assert public.resend_faculty_codes(payment,gen_random_uuid(),true,21)='duplicate';
+    assert public.resend_faculty_codes(folio_group,gen_random_uuid(),false,21)='changed';
+    assert public.resend_faculty_codes(folio_group,gen_random_uuid(),false,20)='queued';
+    assert public.resend_faculty_codes(payment,gen_random_uuid(),true,20)='duplicate';
     reset role;
     original:=mail.claim('staging-2027','test');
-    assert original->>'recipient'='faculty@example.test' and jsonb_array_length(original->'codes')=21;
+    assert original->>'recipient'='faculty@example.test' and jsonb_array_length(original->'codes')=20;
+    assert not (original->'codes' @> '[{"name":"Persona 6"}]');
     perform mail.finish((original->>'id')::uuid,1,'pending',null,'network');
     update mail.jobs set next_attempt=now() where kind='resend';
     job:=mail.claim('staging-2027','test');
@@ -114,9 +147,31 @@ begin
     perform mail.finish((job->>'id')::uuid,2,'accepted','group',null);
     assert mail.delivery('group','bounced');
     job:=public.faculty_mail_overview(payment,true);
-    assert job->'history'->0->>'state'='bounced' and job->'history'->0->>'count'='21';
+    assert job->'history'->0->>'state'='bounced' and job->'history'->0->>'count'='20';
     assert job->'history'->0->>'actor'=staff::text;
     assert (select count(*)=1 from delegation.panel_audit where operation='faculty_resend');
+
+    -- El reenvío anterior a la migración abarca tanto el alta como la ampliación.
+    insert into mail.jobs(edition,mode,kind,group_id,recipient,code_count,legacy_resend)
+    values ('staging-2027','test','resend',institution,'faculty@example.test',21,true) returning id into legacy;
+    update delegation.official_codes set first_name=null,last_name=null where official_delegation=institution;
+    assert mail.claim('staging-2027','test') is null;
+    assert public.faculty_mail_overview(payment,true)->>'hold'='names';
+    update delegation.official_codes set first_name='Persona',last_name=split_part(roster_name,' ',2)
+        where faculty_request_id=payment;
+    assert mail.claim('staging-2027','test') is null;
+    assert (select state='pending' and attempts=0 and started_at is null from mail.jobs where id=legacy);
+    update delegation.official_codes set first_name='Persona',last_name=split_part(roster_name,' ',2)
+        where faculty_request_id=first_payment and not revoked and submission is null and display_id<>deferred;
+    assert mail.claim('staging-2027','test') is null;
+    update delegation.official_codes set first_name='Persona',last_name='6' where display_id=deferred;
+    job:=mail.claim('staging-2027','test');
+    assert job->>'id'=legacy::text and job->>'attempt'='1' and jsonb_array_length(job->'codes')=21;
+    perform mail.finish(legacy,1,'accepted','legacy',null);
+    update mail.jobs set updated_at=now()-interval '2 minutes' where id=legacy;
+    assert mail.claim('staging-2027','test') is null;
+    assert public.faculty_copy_code(folio_group,false,deferred) is not null;
+    assert public.staging_finance_codes(first_payment) @> '[{"name":"Persona 6","status":"Disponible"}]';
     update mail.jobs set created_at=now()-interval '5 minutes' where kind='resend';
     assert public.resend_faculty_codes(payment,gen_random_uuid(),true,21)='queued';
     update delegation.official_codes set sealed_code=null,sealing_key=null where faculty_request_id=payment;

@@ -7,7 +7,7 @@ import type { Row } from "./tables";
 export type FinanceCode = {
   name: string;
   code: string | null;
-  status: "Disponible" | "Utilizado" | "Revocado";
+  status: "Disponible" | "Utilizado" | "Revocado" | "Nombre pendiente";
 };
 
 function kind(row: Row) {

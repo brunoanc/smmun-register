@@ -235,7 +235,7 @@ begin
 end $$;
 rollback;
 
--- Each role stays selectable when full, but it never grants extra capacity.
+-- Full Corte roles stay visible. Both intake paths require one role.
 begin;
 insert into delegation.editions values ('staging-2027',true,'2027-05-14',10000,20000,
     'Prueba','finanzas@example.test','https://example.test','v1','https://example.test','v1','v1','Prueba','Prueba');
@@ -267,20 +267,21 @@ begin
         snapshot:=delegation.snapshot('staging-2027',1);
         assert jsonb_array_length(snapshot->'options')=2;
         assert (snapshot->>'hasCapacity')::boolean=(seat=roles[1]);
-        assert delegation.staging_manual_status(staff,1)=snapshot;
+        assert delegation.staging_manual_status(staff,1)=delegation.status('staging-2027',1,false);
         assert delegation.snapshot('staging-2027',2)->'options'='[]'::jsonb;
     end loop;
-    data:=snapshot || '{"participants":[{"email":"c7@example.invalid"}],"responsible":0,"waitlisted":true}'::jsonb;
-    foreach seat in array roles loop
-        data:=data||jsonb_build_object('preferences',jsonb_build_array(jsonb_build_object('committee','Corte IDH','ids',jsonb_build_array(seat))));
-        result:=delegation.submit('staging-2027',gen_random_uuid(),'c7',null,data,'{}');
-        assert result->>'waitlisted'='true';
-        assert exists(select from delegation.submissions where folio=(result->>'folio')::uuid
-            and payload->'preferences'=data->'preferences' and receipt_path is null);
-        result:=delegation.staging_manual_submit(staff,gen_random_uuid(),'c7',null,data,'{}');
-        assert result->>'waitlisted'='true';
-    end loop;
-    data:=jsonb_set(data,'{preferences,0,ids}',to_jsonb(roles));
+    data:=delegation.status('staging-2027',1,false) ||
+        '{"participants":[{"email":"c7@example.invalid","birthDate":"2010-01-01"}],"consent":true,"waitlisted":true,"preferences":[]}'::jsonb;
+    assert delegation.submit('staging-2027',gen_random_uuid(),'c7',null,data,'{}')->>'error'='preferences_changed';
+    data:=jsonb_set(data,'{preferences}',jsonb_build_array(
+        jsonb_build_object('committee','Corte IDH','ids',jsonb_build_array(roles[1]))));
+    result:=delegation.submit('staging-2027',gen_random_uuid(),'c7',null,data,'{}');
+    assert result->>'waitlisted'='true';
+    assert exists(select from delegation.submissions where folio=(result->>'folio')::uuid
+        and payload->'preferences'=data->'preferences' and receipt_path is null);
+    result:=delegation.staging_manual_submit(staff,gen_random_uuid(),'c7',null,data,'{}');
+    assert result->>'waitlisted'='true';
+    data:=data||jsonb_build_object('preferences',jsonb_build_array(jsonb_build_object('committee','Corte IDH','ids',to_jsonb(roles))));
     assert delegation.submit('staging-2027',gen_random_uuid(),'c7',null,data,'{}')->>'error'='preferences_changed';
     data:=jsonb_set(data,'{preferences,0,ids}',jsonb_build_array(gen_random_uuid()));
     assert delegation.submit('staging-2027',gen_random_uuid(),'c7',null,data,'{}')->>'error'='preferences_changed';
@@ -349,5 +350,61 @@ begin
     assert result->>'iguales'='2' and result->>'ausentes'='0' and result->>'escritas'='0';
     perform catalog.consolidate_corte_slots();
     assert (select count(*)=4 from catalog.representation_merges where edition='staging-2027');
+end $$;
+rollback;
+
+-- Cambiar los límites después del alta no altera el orden de preferencias guardado.
+begin;
+insert into delegation.editions(edition,starts_on,payment_instructions,privacy_url,rules_version)
+values ('staging-2027','2027-05-14','Prueba','/privacidad/','v1');
+do $$
+declare
+    staff uuid := gen_random_uuid();
+    preferences jsonb;
+    chosen uuid;
+    result jsonb;
+    data jsonb;
+begin
+    perform set_config('request.jwt.claim.sub',staff::text,true);
+    insert into auth.users(id,raw_app_meta_data,is_anonymous) values(staff,'{"panel_role":"finance"}',false);
+    insert into catalog.representations(edition,committee,representation_name,representation_type,allows_co_delegation)
+    select 'staging-2027',committee,'País '||n,'País',false
+    from unnest(array['A','B','C','D']) committee cross join generate_series(1,12) n;
+    select jsonb_agg(jsonb_build_object('committee',committee,'ids',ids) order by committee)
+    into preferences from (
+        select committee,jsonb_agg(id order by length(representation_name),representation_name) ids
+        from catalog.representations where edition='staging-2027' group by committee
+    ) options;
+    chosen := (preferences#>>'{0,ids,11}')::uuid;
+    update delegation.editions set max_committee_preferences=4,max_delegation_preferences=12;
+    insert into delegation.modality_limits values ('staging-2027',1,true,'waitlist');
+    insert into delegation.official_codes(digest,edition,official_delegation,roster_name,first_name,last_name)
+    values (repeat('a',64),'staging-2027',gen_random_uuid(),'Ana Uno','Ana','Uno');
+    data := delegation.staging_manual_status(staff,1,true);
+    assert data->>'state'='waitlist' and data->>'paymentRequired'='false' and data->>'amount' is null;
+    assert delegation.staging_manual_status(staff,1,false)->>'state'='open';
+    assert delegation.status('staging-2027',1,true)->>'open'='false';
+    data := data || '{"participants":[{"birthDate":"2010-01-01","email":"ana@example.invalid"}],"consent":true,"waitlisted":true}'
+        || jsonb_build_object('preferences',preferences);
+    result := delegation.staging_manual_submit(staff,gen_random_uuid(),'official',null,data,array[repeat('a',64)]);
+    assert result->>'waitlisted'='true';
+    assert public.staging_panel_assignment_status()->>'pending'='0';
+    assert public.staging_assignment_desk()#>>'{rows,0,batchHeld}'='true';
+    assert delegation.run_staging_batch(true)->>'examined'='0';
+
+    delete from delegation.modality_limits where edition='staging-2027';
+    update delegation.editions set max_committee_preferences=3,max_delegation_preferences=3;
+    update catalog.representations set disponible=false where edition='staging-2027'
+        and not (id=chosen or (committee='B' and representation_name='País 1'));
+    assert public.staging_panel_assignment_status()->>'pending'='1';
+    assert delegation.run_staging_batch(true)->>'placed'='1';
+    assert exists(select from delegation.placements where representation=chosen);
+
+    update catalog.representations set disponible=committee='D' where edition='staging-2027';
+    insert into delegation.submissions(edition,idempotency_key,fingerprint,payload,waitlisted,payment_status)
+    values ('staging-2027',gen_random_uuid(),'fourth',data,false,'approved');
+    assert delegation.run_staging_batch(true)->>'placed'='1';
+    assert public.staging_assignment_desk()#>'{runs,0,ranks}'='[0,0,0,1]'::jsonb;
+    assert public.staging_assignment_desk()#>'{runs,1,ranks}'='[1,0,0,0]'::jsonb;
 end $$;
 rollback;

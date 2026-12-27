@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dateLabel, type Catalog, type AssignmentStatus, type Committee } from "./staging-presentation";
+  import { dateLabel, rankSummary, type Catalog, type AssignmentStatus, type Committee } from "./staging-presentation";
 
   let { catalog, assignments, committees = [] }: {
     catalog?: Catalog; assignments?: AssignmentStatus; committees?: Committee[];
@@ -49,6 +49,7 @@
           <div class="stats">
             <span><b>{run.examined}</b> revisados</span><span><b>{run.placed}</b> propuestas</span>
           </div>
+          {#if run.ranks}<span>{rankSummary(run.ranks)}</span>{/if}
         </article>
       {:else}<p>Sin lotes registrados.</p>{/each}
     {/if}

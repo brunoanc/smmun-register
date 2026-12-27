@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { enhance, type SubmitFunction } from "$app/forms";
   import { afterNavigate, invalidateAll } from "$app/navigation";
-  import { page } from "$app/state";
+  import { navigating, page } from "$app/state";
   import OfficialGroupForm from "./OfficialGroupForm.svelte";
   import RunHistory from "./RunHistory.svelte";
   import SettingsMenu from "./SettingsMenu.svelte";
@@ -15,14 +15,16 @@
     roleNames, stagingTable, titleFor, type AssignmentStatus, type Audit, type Catalog, type Config, type Group,
     type OverviewSnapshot, type PaymentLists, type Registration, type Staff,
   } from "./staging-presentation";
+  import { reserveManualSubmission } from "./manual-submission";
   import type { Section } from "./navigation";
 
-  let { permissions, section, snapshot, assignments, manualSettings, people, requestId }: {
+  let { permissions, section, recoveryOnly, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
     permissions: { administration: boolean; finance: boolean };
-    section: Section; snapshot: unknown; assignments: unknown;
-    manualSettings: unknown; people: number; requestId: string;
+    section: Section; recoveryOnly: boolean; snapshot: unknown; assignments: unknown;
+    manualSettings: unknown; people: number; requestId: string; operatorId?: string; notice?: HTMLParagraphElement;
+    clearNotice: () => void;
   } = $props();
-  const table = $derived(stagingTable(section, snapshot));
+  const table = $derived(stagingTable(section, recoveryOnly ? [] : snapshot));
   import AssignmentDesk from "./AssignmentDesk.svelte";
   import type { Desk } from "./assignments";
   const assignmentStatus = $derived(assignments as AssignmentStatus | null);
@@ -40,6 +42,38 @@
   let message = $state("");
   let recovery = $state("");
   let busy = $state(false);
+  const manualStorage = $derived("manual/" + operatorId + "/" + section);
+  let pending = $state("");
+  let manualKey = $derived(requestId);
+  let settings = $derived(manualSettings);
+  const creatingGroup = $derived(section === "delegaciones" && detail === "official");
+  const needsSettings = $derived.by(() => {
+    if (detail === "manual") return Array.isArray(settings) && settings.some(({ status }) =>
+      !status || (status.open && status.paymentRequired && status.amount == null));
+    const faculty = settings as Config["faculty"] | null;
+    return creatingGroup && (!faculty?.unit_amount || !faculty.privacy_url);
+  });
+
+  $effect(() => {
+    const name = manualStorage;
+    pending = "";
+    if (section !== "registros" && section !== "delegaciones") return;
+    function restorePending(event?: PageTransitionEvent) {
+      try {
+        const stored = sessionStorage.getItem(name) ?? "";
+        if (event && stored) clearNotice();
+        if (event && pending && pending !== stored) {
+          if (detail === "manual" || creatingGroup) close();
+          manualKey = crypto.randomUUID();
+        }
+        pending = stored;
+      } catch { /* Conserva la referencia en memoria si el navegador bloquea la lectura. */ }
+    }
+    restorePending();
+    window.addEventListener("pageshow", restorePending);
+    return () => window.removeEventListener("pageshow", restorePending);
+  });
+
   let refreshing = $state(false);
   let dirty = $state(false);
   let participant = $state(0);
@@ -50,6 +84,8 @@
   };
   const selected = $derived(table.rows.find(row => row.id === detail));
 
+  const showDetail = $derived(!recoveryOnly && (!!selected || creatingGroup ||
+    detail === "account" || (detail === "manual" && !!manualSettings)));
   const payment = $derived(paymentLists && [...paymentLists.faculty, ...paymentLists.participants].find(row => row.folio === detail));
   const title = $derived(payment ? payment.ownerName || (payment.group ? "Pago colectivo" : "Pago individual") : selected?.cells[0]);
 
@@ -125,10 +161,82 @@
       }
       if (!window.confirm(title ? title + "\n" + summary : summary)) { cancel(); return; }
     }
+    const manual = operation === "manual" || operation === "manual_faculty";
+    const storage = manualStorage;
+    const reference = String(formData.get("requestId"));
+    if (manual) clearNotice();
+    if (manual && !formData.has("lookup")) {
+      if (pending) { cancel(); return; }
+      try {
+        const existing = reserveManualSubmission(sessionStorage, storage, reference);
+        if (existing) {
+          pending = existing;
+          message = "Consulta el estado del alta anterior antes de enviar otra.";
+          dialog?.scrollTo(0, 0);
+          cancel();
+          return;
+        }
+        pending = reference;
+      } catch {
+        message = "No se envió el alta. Para guardar la referencia de recuperación, permite el almacenamiento del sitio o libera espacio y vuelve a intentarlo.";
+        dialog?.scrollTo(0, 0);
+        cancel();
+        return;
+      }
+    }
     busy = true;
     message = "";
     return async ({ result, update }) => {
       try {
+        if (manual || operation === "manual_settings") {
+          const current = () => storage === manualStorage && (!manual || pending === reference);
+          const forgetReference = () => {
+            try {
+              if (sessionStorage.getItem(storage) === reference) sessionStorage.removeItem(storage);
+            } catch { /* Almacenamiento bloqueado. */ }
+          };
+          if (!formElement.isConnected || !current()) return;
+          if (result.type === "redirect") return await update();
+          if (result.type === "failure" && result.data?.accountChanged) {
+            close();
+            if (manual && !formData.has("lookup")) forgetReference();
+            await update();
+            await invalidateAll();
+            return;
+          }
+          if (operation === "manual_settings") {
+            if (result.type === "success" && result.data && "manualSettings" in result.data) {
+              settings = result.data.manualSettings;
+              message = needsSettings ? "Aún faltan requisitos por consultar. Vuelve a intentarlo."
+                : "Requisitos actualizados. Revisa los datos antes de confirmar.";
+            } else {
+              message = "No se pudieron actualizar los requisitos. Vuelve a intentarlo.";
+            }
+            dialog?.scrollTo(0, 0);
+            return;
+          }
+          if (result.type === "success") {
+            // Refresh may redirect to sign-in or unmount the panel before the folio appears.
+            await update();
+            if (!formElement.isConnected || !current()) return;
+            close();
+            await tick();
+            await new Promise(requestAnimationFrame);
+            if (!current() || navigating.to || document.visibilityState !== "visible" ||
+                !notice?.isConnected || !result.data?.message || notice.textContent !== result.data.message) return;
+            notice.scrollIntoView({ block: "nearest" });
+          } else if (result.type !== "failure" || result.data?.rejected !== true) {
+            message = result.type === "failure" && typeof result.data?.message === "string"
+              ? result.data.message : "No se pudo confirmar el alta. Consulta el estado antes de volver a enviarla.";
+            dialog?.scrollTo(0, 0);
+            return;
+          }
+          forgetReference();
+          pending = "";
+          manualKey = crypto.randomUUID();
+          if (result.type === "success") return;
+          if (result.data && "manualSettings" in result.data) settings = result.data.manualSettings;
+        }
         if (result.type === "failure") {
           message = String(result.data?.message ?? "No se pudo completar la operación.");
           dialog?.scrollTo(0, 0);
@@ -146,6 +254,22 @@
     };
   };
 </script>
+
+{#snippet lookup()}
+  <form method="POST" use:enhance={submit}>
+    <input type="hidden" name="operation" value={section === "registros" ? "manual" : "manual_faculty"} />
+    <input type="hidden" name="requestId" value={pending} />
+    <input type="hidden" name="operatorId" value={operatorId} />
+    <input type="hidden" name="lookup" value="true" />
+    Alta pendiente de confirmación.
+    <button type="submit" disabled={busy}>Consultar estado</button>
+  </form>
+{/snippet}
+
+{#if !showDetail && (section === "registros" || section === "delegaciones")}
+  {#if message}<p class="notice" role="alert">{message}</p>{/if}
+  {#if pending}{@render lookup()}{/if}
+{/if}
 
 {#snippet action(operation: string, label: string, subject = "", reason = false, primary = false, review = "")}
   <form method="POST" class="staging-action" use:enhance={submit} data-review={review}>
@@ -223,7 +347,7 @@
   <SettingsMenu canOpen={permissions.administration} config={snapshot as Config} {table} onSelect={open} />
 {:else if section === "asignaciones"}
   <AssignmentDesk data={assignments as Desk} />
-{:else}
+{:else if !recoveryOnly}
   {#if catalog}
     <section class="card">
       <header>
@@ -247,7 +371,7 @@
   {@render listing()}
 {/if}
 
-{#if selected || (detail === "official" && section === "delegaciones") || detail === "account" || (detail === "manual" && manualSettings)}
+{#if showDetail}
   <dialog bind:this={dialog} use:showDialog onclose={close} oncancel={requestClose}
     oninput={() => dirty = true} aria-labelledby="staging-detail">
     <div class="dialog-head">
@@ -321,10 +445,19 @@
         {/each}
       </dl>
     {/if}
-    {#if detail === "official"}
-      <OfficialGroupForm settings={manualSettings as Config["faculty"] | null} {submit} {busy} {requestId} />
+    {#if !pending && (detail === "manual" || creatingGroup)}
+      <form method="POST" use:enhance={submit}>
+        <input type="hidden" name="operation" value="manual_settings" />
+        <input type="hidden" name="operatorId" value={operatorId} />
+        <button type="submit" disabled={busy}>Actualizar requisitos</button>
+      </form>
+    {/if}
+    {#if creatingGroup}
+      {#if pending}{@render lookup()}{/if}
+      <div hidden={!!pending}><OfficialGroupForm settings={settings as Config["faculty"] | null} {submit} {busy} {operatorId} requestId={manualKey} /></div>
     {:else if detail === "manual"}
-      {#key people}<StagingManualEntry settings={manualSettings} count={people} {requestId} {submit} />{/key}
+      {#if pending}{@render lookup()}{/if}
+      <div hidden={!!pending}>{#key people}<StagingManualEntry {settings} count={people} {operatorId} requestId={manualKey} {submit} {busy} />{/key}</div>
     {:else if detail === "account"}
       <form method="POST" use:enhance={submit}>
         <input type="hidden" name="operation" value="user" />

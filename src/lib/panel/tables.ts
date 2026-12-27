@@ -23,7 +23,7 @@ export type Row = {
   id: string;
   cells: string[];
   tags: Record<string, string>;
-  record?: { section: "registros" | "delegaciones"; folio: string; name?: string };
+  record?: { section: "registros" | "delegaciones"; folio: string; name?: string; namesPending?: boolean };
   search?: string;
   personCount?: number;
   amount?: string;

@@ -30,6 +30,7 @@ export function canOperate(role: Role, operation: string) {
     case "tariffs":
     case "manual":
     case "manual_faculty":
+    case "manual_settings":
     case "correct_name":
     case "reserve":
     case "confirm":

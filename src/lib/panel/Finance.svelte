@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { replaceState, afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
-  import { exportTable } from "./staging-presentation";
+  import { exportTable, missingRosterNames } from "./staging-presentation";
   import type { Row, Table } from "./tables";
   import { review, receiptUrl } from "./finance";
   import { panelLink } from "./links";
@@ -342,8 +342,9 @@
         {:else}
           <div class="foot">
             {#if payment.tags.estado === pending}
+              {#if payment.record?.namesPending}<small>{missingRosterNames}</small>{/if}
               <button onclick={() => begin("correction")}>Registrar corrección</button>
-              <button class="go" onclick={() => begin("approve")}>
+              <button class="go" disabled={payment.record?.namesPending} onclick={() => begin("approve")}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 10 5 5 9-10"/></svg>
                 Aprobar pago
               </button>
