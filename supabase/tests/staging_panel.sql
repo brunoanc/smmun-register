@@ -273,4 +273,23 @@ begin
     assert not exists(select from delegation.placements where representation=any(seats));
     assert (select count(*) from catalog.representations where id=any(seats) and disponible)=2;
 end $cancel_group$;
+
+do $audit$
+declare
+    viewer uuid := gen_random_uuid();
+    author uuid := gen_random_uuid();
+    missing uuid := gen_random_uuid();
+    events jsonb;
+begin
+    insert into auth.users(id,email,raw_app_meta_data,is_anonymous) values
+        (viewer,'viewer@example.test','{"panel_role":"finance"}',false),
+        (author,'author@example.test','{"panel_role":"technology"}',false);
+    perform set_config('request.jwt.claim.sub',viewer::text,true);
+    insert into delegation.panel_audit(actor,operation,subject) values
+        (missing,'tariffs',''), (author,'tariffs','');
+    events := public.staging_panel_snapshot('auditoria');
+    assert events->0->>'actor'='author@example.test';
+    assert events->1->>'actor'='Cuenta no disponible · ' || left(missing::text,8);
+    assert exists(select from delegation.panel_audit where actor=author);
+end $audit$;
 rollback;
