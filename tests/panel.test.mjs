@@ -21,6 +21,18 @@ import { committeeFilterValue, emergencyCell, filterEmergencyRows } from "../src
 import { emergencyWorkbook } from "../src/lib/server/emergency-workbook.ts";
 import { demoEmergencyRows } from "../src/lib/server/emergency-report-demo.ts";
 
+test("Emergencias reúne las respuestas actuales y anteriores sin perder datos", () => {
+  const needs = row => emergencyCell(row, "specificNeeds");
+  assert.equal(needs({ specificNeeds: "Acceso sin escalones" }), "Acceso sin escalones");
+  assert.equal(needs({ specificNeeds: " ", medical: null }), "");
+  assert.equal(needs(demoEmergencyRows[0]), [
+    "Alergias y restricciones alimentarias: Cacahuate",
+    "Accesibilidad: Ninguna",
+    "Observaciones médicas: Ninguna",
+  ].join("\n"));
+  assert.equal(needs({ specificNeeds: "Apoyo", medical: "Asma" }), "Apoyo\nObservaciones médicas: Asma");
+});
+
 test("Emergencias combina filtros y mantiene identificables los registros sin comité", async () => {
   const [alma, leo, ines] = demoEmergencyRows;
   const rows = [alma, leo, ines, { ...ines, committee: "CSNU" }];
