@@ -56,6 +56,7 @@ export const roleNames: Record<string, string> = { finance: "Finanzas", technolo
   secretary_general: "Secretaría General", consultants: "Consultorías" };
 export const paymentStatus: Record<string, string> = { approved: "Aprobado", in_review: "En revisión", refunded: "Reembolsado" };
 const auditActions: Record<string, string> = {
+  registration_cleanup: "Limpieza de registros",
   correct_name: "Corrección de nombre", manual_faculty: "Alta de delegación oficial",
   delegation_open: "Recepción de delegaciones", faculty_open: "Recepción de faculty", tariffs: "Cambio de tarifas",
   faculty_codes: "Consulta de códigos colectivos",
