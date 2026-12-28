@@ -14,6 +14,19 @@ Para altas, asignaciones, pagos y reenvío por Finanzas consulta [Correos transa
 
 El panel usa sesiones internas activas de Supabase Auth. Los cuatro roles pueden consultar y corregir expedientes, registrar altas manuales, ver comprobantes, operar asignaciones y espera, cambiar tarifas, consultar la auditoría y descargar el reporte completo de Emergencias. El Excel incluye datos médicos. Revisa la pertenencia al equipo antes de conceder cualquier rol.
 
+### Configuración de la edición
+
+Aplica `20261228030000_panel_settings.sql` antes de publicar el panel. Tecnología y Secretaría General pueden editar todos los apartados de **Configuración**. Finanzas y Consultorías pueden consultar los ajustes y editar las tarifas. Cada cambio queda registrado en Auditoría con la cuenta, la fecha y el apartado. Si otra persona guardó cambios desde que abriste la configuración, recarga la página y revisa los valores actuales.
+
+- **Edición** permite cambiar el nombre que muestra el panel y la fecha que se usa para calcular la edad. Las API devuelven el nombre como `displayName` en las respuestas detalladas. Los formularios públicos y los acuses conservan el nombre configurado en el sitio web. El identificador `edition` que valida el sitio sigue igual.
+- **Recepción de registros** distingue Abierto, Cerrado y Próximamente para cada formulario público. Auditoría muestra el estado guardado en cada cambio. Próximamente requiere apertura manual. En **Modalidades** selecciona Según el cupo para retirar una restricción. Las restricciones de cierre, apertura próxima o lista de espera afectan también a las altas manuales. Una lista de espera forzada excluye esos registros del lote automático mientras esté vigente.
+- **Requisitos de inscripción** permite fijar edades, preferencias y mínimos para el registro inicial y las ampliaciones de Faculty. La edad máxima en blanco indica que no hay límite superior. En Corte IDH cada participante elige un solo rol, independientemente del máximo de representaciones por comité.
+- **Tarifas y pagos** permite cambiar las tres tarifas, la CLABE compartida y las instrucciones de cada formulario. Comprueba el destino de pago antes de confirmar.
+- **Comprobantes** permite elegir extensiones y tamaño máximo en MB decimales. Las altas manuales siguen limitadas a 4 MB aunque el límite público sea mayor.
+- **Documentos y consentimiento** admite URL completas y rutas del sitio institucional. Publica el enlace del reglamento y su versión en el mismo formulario. Cambiar o retirar el enlace requiere una nueva versión. Si reemplazas el reglamento en la misma URL, actualiza su versión. Cada edición conserva sus versiones de reglamento retiradas y bloquea su reutilización. La migración recupera las versiones anteriores que constan en los registros guardados. Cambiar la URL de un aviso de privacidad exige que quienes tengan abierto el formulario correspondiente revisen el aviso actualizado y vuelvan a confirmar el consentimiento. Si reemplazas un aviso en la misma URL, cambia la versión del consentimiento. Esta versión es compartida y exige una nueva confirmación en ambos formularios.
+
+### Operación y permisos
+
 Durante un alta manual, pulsa **Actualizar requisitos** si cambian los formatos o el tamaño máximo del comprobante, se publica una tarifa, se reabre una modalidad o falla la consulta de requisitos. La consulta conserva los datos capturados y las preferencias que sigan disponibles. No envía otra solicitud. Revisa las preferencias y el importe, vuelve a adjuntar el comprobante si corresponde y confirma los datos. Si el alta está pendiente de confirmación, usa **Consultar estado**.
 
 - Tecnología y Secretaría General administran cuentas y abren o cierran los formularios.
