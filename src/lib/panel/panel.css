@@ -29,6 +29,11 @@
   line-height: 1.08;
 }
 
+.console .brand small,
+.console .edition,
+.console .card header p {
+  overflow-wrap: anywhere;
+}
 .console .brand small {
   color: var(--color-text-secondary);
   letter-spacing: 0.18em;
@@ -473,6 +478,8 @@
   padding: 8px 14px;
   height: 54px;
 }
+.console .settings .pill,
+.console .overview-reception .pill,
 .console .listing td .pill {
   white-space: normal;
 }
@@ -677,7 +684,7 @@
   }
   .console .brand {
     border: 0;
-    padding: 0;
+    padding: 0 5rem 0 0;
     --logo-width: 2.8rem;
     font-size: 20px;
   }

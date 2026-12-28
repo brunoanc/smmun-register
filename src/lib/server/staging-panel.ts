@@ -1,7 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fields } from "../../../supabase/functions/delegation-registration/validation.ts";
-import { PANEL_SUPABASE_URL } from "$app/env/private";
-import { panelEdition } from "./panel-auth";
+import { PANEL_SUPABASE_URL, PANEL_WEBSITE_URL } from "$app/env/private";
+import { isStagingPanel, panelEdition } from "./panel-auth";
+import { documentUrl } from "../panel/staging-presentation";
+
+export function publicDocument(path: string | null) {
+  const website = PANEL_WEBSITE_URL || (isStagingPanel() ? "https://manu2w2.github.io/smmun-frontend/" : "https://smmun.com/");
+  return documentUrl(path, website);
+}
 
 export async function panelFunction(supabase: SupabaseClient, path: string, init?: RequestInit) {
   const { data } = await supabase.auth.getSession();
@@ -17,6 +23,10 @@ export function manualModes(supabase: SupabaseClient) {
     const path = `delegation-registration/manual-status?people=${count}&official=${official}`;
     const response = await panelFunction(supabase, path).catch(() => null);
     const status = response?.ok ? await response.json().catch(() => null) : null;
+    if (status?.open) {
+      status.privacyUrl = publicDocument(status.privacyUrl);
+      status.rulesUrl = publicDocument(status.rulesUrl);
+    }
     return { count, official, status };
   })));
 }
