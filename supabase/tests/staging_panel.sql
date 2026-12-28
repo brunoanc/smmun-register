@@ -98,20 +98,18 @@ do $test$
 declare
     staff uuid := gen_random_uuid();
     key uuid := gen_random_uuid();
-    data jsonb := '{"edition":"staging-2027","kind":"initial","privacy":true,"privacyVersion":"v1",
-        "unitAmount":10000,"contact":{"institution":"Prueba"},"roster":["Una persona"]}';
+    data jsonb := '{"edition":"staging-2027","kind":"initial","consent":true,
+        "unitAmount":10000,"contact":{"institution":"Prueba"},"roster":[{"firstName":"Una","lastName":"persona"}]}';
     result jsonb;
     request_id uuid;
 begin
     if has_function_privilege('authenticated','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
        or has_function_privilege('anon','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
-       or not has_function_privilege('faculty_intake','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
+       or has_function_privilege('faculty_intake','faculty.staging_manual_submit(uuid,uuid,text,text,jsonb)','execute')
         then raise exception 'Permisos de alta incorrectos'; end if;
     insert into faculty.editions values ('staging-2027',true,10000,'Prueba','https://example.test','v1');
-    begin
-        perform faculty.submit('staging-2027',gen_random_uuid(),'public','faculty/public',data);
-        raise exception 'Alta pública con una persona';
-    exception when check_violation then null; end;
+    assert faculty.submit('staging-2027',gen_random_uuid(),'public','faculty/public',
+        data || '{"edition":"SMMUN 2027 · Prueba"}')->>'error'='review_changed';
     update faculty.editions set is_open=false where edition='staging-2027';
     begin
         perform faculty.staging_manual_submit(staff,key,'test','faculty/'||gen_random_uuid(),data);
@@ -129,6 +127,15 @@ begin
     select id into strict request_id from faculty.requests where manual_actor=staff and people=1
         and expected_amount=10000 and payment_status='in_review';
     if exists(select from delegation.official_codes where faculty_request_id=request_id) then raise exception 'Emisión prematura'; end if;
+    begin
+        update faculty.requests set roster_members=null where id=request_id;
+        assert public.staging_panel_snapshot('delegaciones') @>
+            jsonb_build_array(jsonb_build_object('requests',jsonb_build_array(jsonb_build_object('id',request_id,'roster_members',null))));
+        perform public.staging_panel_action('faculty_approve', request_id::text);
+        raise exception 'Aprobación sin nombres verificados';
+    exception when raise_exception then
+        if sqlerrm <> 'missing_roster_names' then raise; end if;
+    end;
     -- A missing active key must roll back both issuance and the payment.
     begin
         update vault.secrets set name='test_archived_finance_key' where name='staging_finance_active';
@@ -146,6 +153,7 @@ begin
         or public.staging_finance_codes(request_id)->0->>'status' is distinct from 'Disponible'
         then raise exception 'Consulta o reintento incorrecto'; end if;
     reset role;
+    assert exists(select from delegation.official_codes where faculty_request_id=request_id and first_name='Una' and last_name='persona');
     if not exists(select from delegation.panel_audit where actor=staff and operation='faculty_codes'
         and subject=request_id::text and detail='{}') then raise exception 'Falta auditoría'; end if;
     begin
@@ -214,4 +222,55 @@ begin
         raise exception 'Suspended staff retained access';
     exception when insufficient_privilege then null; end;
 end $roles$;
+
+-- Case 31: a retry must not cancel the group or audit the action twice.
+do $cancel_group$
+declare
+    target text := delegation.panel_edition();
+    staff_id uuid := gen_random_uuid();
+    group_id uuid;
+    subject_id text;
+    registration bigint;
+    seat uuid;
+    seats uuid[] := '{}';
+    confirmed_seat boolean;
+begin
+    insert into auth.users(id,raw_app_meta_data,is_anonymous)
+    values(staff_id,'{"panel_role":"finance"}',false);
+    perform set_config('request.jwt.claim.sub',staff_id::text,true);
+    insert into faculty.groups(edition,contact) values(target,'{"institution":"QA 31"}')
+    returning id,folio::text into group_id,subject_id;
+
+    foreach confirmed_seat in array array[true,false] loop
+        insert into catalog.representations(edition,committee,representation_name,representation_type,allows_co_delegation,disponible)
+        values(target,'QA 31',gen_random_uuid()::text,'País',false,not confirmed_seat) returning id into seat;
+        seats := array_append(seats,seat);
+        insert into delegation.submissions(edition,idempotency_key,fingerprint,payload,waitlisted,payment_status)
+        values(target,gen_random_uuid(),'QA 31','{"participants":[{}],"preferences":[]}',false,'approved')
+        returning internal_number into registration;
+        insert into delegation.official_codes(digest,edition,official_delegation,roster_name,submission)
+        values(encode(sha256(uuid_send(gen_random_uuid())),'hex'),target,group_id,'QA 31',registration);
+        insert into delegation.placements(representation,submission,people,confirmed)
+        values(seat,registration,1,confirmed_seat);
+    end loop;
+
+    begin
+        perform public.staging_panel_action('faculty_cancel',subject_id,'{"reason":"  "}');
+        raise exception 'Se aceptó una cancelación sin motivo';
+    exception when invalid_parameter_value then null; end;
+    assert (select count(*) from delegation.placements where representation=any(seats))=2;
+    perform public.staging_panel_action('faculty_cancel',subject_id,'{"reason":"QA 31"}');
+    begin
+        perform public.staging_panel_action('faculty_cancel',subject_id,'{"reason":"Reintento"}');
+        raise exception 'Se aceptó una segunda cancelación colectiva';
+    exception when invalid_parameter_value then null; end;
+    assert (select cancelled_at is not null from faculty.groups where id=group_id);
+    assert (select count(*) from delegation.panel_audit where operation='faculty_cancel' and subject=subject_id)=1;
+    assert exists(select from delegation.panel_audit where operation='faculty_cancel' and subject=subject_id
+        and actor=staff_id and detail->>'reason'='QA 31');
+    assert (select count(*) from delegation.official_codes c join delegation.submissions s on s.internal_number=c.submission
+        where c.official_delegation=group_id and c.revoked and s.cancelled_at is not null)=2;
+    assert not exists(select from delegation.placements where representation=any(seats));
+    assert (select count(*) from catalog.representations where id=any(seats) and disponible)=2;
+end $cancel_group$;
 rollback;

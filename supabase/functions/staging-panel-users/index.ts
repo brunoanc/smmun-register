@@ -12,6 +12,10 @@ type Staff = {
   app_metadata?: { panel_role?: string; staging_operator?: boolean; panel_managed?: boolean; staging_managed?: boolean };
 };
 
+const managed = (user: Staff) => user.app_metadata?.panel_managed === true || user.app_metadata?.staging_managed === true;
+const suspended = (user: Staff) => Boolean(user.banned_until && Date.parse(user.banned_until) > Date.now());
+const panelAccount = (user: Staff) => !user.is_anonymous && !!user.email && roles.has(user.app_metadata?.panel_role ?? "");
+
 Deno.serve(async request => {
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const origin = Deno.env.get("SUPABASE_URL");
@@ -24,22 +28,51 @@ Deno.serve(async request => {
     });
     const actor: Staff | null = auth.ok ? await auth.json() : null;
     if (!actor || actor.is_anonymous || !administrators.has(actor.app_metadata?.panel_role ?? "") ||
-        (actor.banned_until && Date.parse(actor.banned_until) > Date.now())) {
+        suspended(actor)) {
       return response({ error: "unauthorized" }, 403);
     }
 
+    const recoveryIds = (Deno.env.get("PANEL_RECOVERY_USER_IDS") ?? "").split(",").map(id => id.trim().toLowerCase());
+    const canRecover = recoveryIds.length <= 2 && recoveryIds.includes(actor.id);
     const admin = (path: string, method = "GET", body?: object) => fetch(origin + "/auth/v1/admin" + path, {
       method, headers: { apikey: service, authorization: "Bearer " + service, "content-type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(8000),
     });
     if (request.method === "GET") {
-      const result = await admin("/users?page=1&per_page=100");
-      if (!result.ok) return response({ error: "unavailable" }, 503);
-      const { users }: { users: Staff[] } = await result.json();
-      return response(users.filter(user => user.id === actor.id || user.app_metadata?.panel_managed || user.app_metadata?.staging_managed).map(user => ({
-        id: user.id, email: user.email, role: user.app_metadata?.panel_role,
-        self: user.id === actor.id, suspended: Boolean(user.banned_until && Date.parse(user.banned_until) > Date.now()),
-      })));
+      const perPage = 100;
+      const listAccounts = async () => {
+        const accounts = [];
+        const seen = new Set<string>();
+        let total: number | undefined;
+        for (let page = 1; ; page++) {
+          const result = await admin(`/users?page=${page}&per_page=${perPage}`);
+          if (!result.ok) return response({ error: "unavailable" }, 503);
+          const { users }: { users: Staff[] } = await result.json();
+          const count = result.headers.get("x-total-count");
+          if (count !== null) {
+            total ??= Number(count);
+            if (Number(count) !== total) return null;
+          }
+          if (total !== undefined && users.length !== Math.min(perPage, total - seen.size)) return null;
+
+          for (const user of users) {
+            if (seen.has(user.id)) return null;
+            seen.add(user.id);
+            const self = user.id === actor.id;
+            const canManage = !self && managed(user);
+            const eligible = canRecover && panelAccount(user);
+            if (!self && !canManage && !eligible) continue;
+            const isSuspended = suspended(user);
+            accounts.push({
+              id: user.id, email: user.email, role: user.app_metadata?.panel_role,
+              self, suspended: isSuspended, canRecover: eligible && !isSuspended, canManage,
+            });
+          }
+          if (users.length < perPage || seen.size === total) return response(accounts);
+        }
+      };
+      // Account changes can shift page boundaries. Retry an inconsistent listing once.
+      return await listAccounts() ?? await listAccounts() ?? response({ error: "unavailable" }, 503);
     }
     if (request.method !== "POST") return response({ error: "method" }, 405);
     const body = await request.text();
@@ -57,24 +90,26 @@ Deno.serve(async request => {
       });
       return result.ok ? response({ email, password }) : response({ error: "create_failed" }, 409);
     }
-    if (!["suspend", "restore", "delete", "recovery"].includes(action) || typeof id !== "string" || id.toLowerCase() === actor.id.toLowerCase() ||
+    if (action === "recovery" && !canRecover) return response({ error: "unauthorized" }, 403);
+    if (!["suspend", "restore", "delete", "recovery"].includes(action) || typeof id !== "string" ||
+        (action !== "recovery" && id.toLowerCase() === actor.id.toLowerCase()) ||
         !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) {
       return response({ error: "invalid" }, 400);
     }
     const target = await admin("/users/" + id);
     const user: Staff | null = target.ok ? await target.json() : null;
-    if (!user || (user.app_metadata?.panel_managed !== true && user.app_metadata?.staging_managed !== true) ||
-        !roles.has(user.app_metadata.panel_role ?? "") || user.id === actor.id || user.id !== id.toLowerCase()) {
+    if (!user || user.id !== id.toLowerCase() || !roles.has(user.app_metadata?.panel_role ?? "") ||
+        (action === "recovery" ? !panelAccount(user) : !managed(user) || user.id === actor.id)) {
       return response({ error: "not_found" }, 404);
     }
-    const suspended = Boolean(user.banned_until && Date.parse(user.banned_until) > Date.now());
+    const isSuspended = suspended(user);
     if (action === "delete") {
-      if (!suspended) return response({ error: "suspend_first" }, 409);
+      if (!isSuspended) return response({ error: "suspend_first" }, 409);
       const deleted = await admin("/users/" + user.id, "DELETE");
       return deleted.ok ? response({ deleted: true }) : response({ error: "delete_failed" }, 409);
     }
     if (action === "recovery") {
-      if (suspended || !user.email || !roles.has(user.app_metadata.panel_role ?? "")) {
+      if (isSuspended) {
         return response({ error: "restore_first" }, 409);
       }
       const link = await admin("/generate_link", "POST", { type: "recovery", email: user.email });
