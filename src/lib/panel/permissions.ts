@@ -11,6 +11,7 @@ export function canOperate(role: Role, operation: string) {
   const permissions = panelPermissions(role);
   switch (operation) {
     case "user":
+    case "clear_registrations":
     case "faculty_open":
     case "delegation_open":
       return permissions.administration;

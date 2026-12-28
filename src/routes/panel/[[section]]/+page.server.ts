@@ -38,13 +38,19 @@ export const load: PageServerLoad = async (event) => {
   let assignments: unknown = null;
   let manualSettings: unknown = null;
   const people = event.url.searchParams.get("personas") === "2" ? 2 : 1;
-  const permissions = panelPermissions(role ?? null);
+  const permissions = { ...panelPermissions(role ?? null), cleanup: null as null | {
+    edition: string; registrations: number; groups: number; payments: number;
+  } };
   if (staff && liveSections.has(section[0])) {
     const { supabase } = staff;
     if (section[0] === "usuarios" && !permissions.administration) {
       live = [];
     } else if (section[0] === "usuarios") {
-      const users = await panelFunction(supabase, "staging-panel-users").catch(() => null);
+      const [users, preview] = await Promise.all([
+        panelFunction(supabase, "staging-panel-users").catch(() => null),
+        supabase.rpc("registration_cleanup_preview"),
+      ]);
+      if (!preview.error) permissions.cleanup = preview.data;
       live = users?.ok ? await users.json() : null;
       liveError = !users?.ok;
     } else {
@@ -89,6 +95,17 @@ export const actions: Actions = {
     const form = await event.request.formData();
     const operation = form.get("operation");
     if (typeof operation !== "string" || !canOperate(role, operation)) error(403);
+    if (operation === "clear_registrations") {
+      if (event.params.section !== "usuarios" || !operatorId || form.get("operatorId") !== operatorId) error(403);
+      const expected = form.get("preview");
+      const confirmation = form.get("confirmation");
+      if (typeof expected !== "string" || expected.length > 1024 || typeof confirmation !== "string") error(400);
+      let preview;
+      try { preview = JSON.parse(expected); } catch { error(400); }
+      const result = await supabase.rpc("clear_registrations", { confirmation, expected: preview });
+      if (result.error) return fail(409, { message: "No se realizó la limpieza. Comprueba el texto, cierra ambas recepciones y espera a que terminen las operaciones. Actualiza la página antes de reintentar." });
+      return { message: "Registros eliminados. Los comprobantes se retirarán automáticamente." };
+    }
     if (operation === "manual_settings") {
       if (form.get("operatorId") !== operatorId) return fail(409, { accountChanged: true, message: "Cambió la cuenta del panel." });
       if (event.params.section === "delegaciones") return { manualSettings: await facultySettings(supabase) };

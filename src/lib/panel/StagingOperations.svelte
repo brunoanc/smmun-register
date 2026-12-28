@@ -19,7 +19,9 @@
   import type { Section } from "./navigation";
 
   let { permissions, section, recoveryOnly, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
-    permissions: { administration: boolean; finance: boolean };
+    permissions: { administration: boolean; finance: boolean; cleanup?: {
+      edition: string; registrations: number; groups: number; payments: number;
+    } | null };
     section: Section; recoveryOnly: boolean; snapshot: unknown; assignments: unknown;
     manualSettings: unknown; people: number; requestId: string; operatorId?: string; notice?: HTMLParagraphElement;
     clearNotice: () => void;
@@ -85,7 +87,8 @@
   const selected = $derived(table.rows.find(row => row.id === detail));
 
   const showDetail = $derived(!recoveryOnly && (!!selected || creatingGroup ||
-    detail === "account" || (detail === "manual" && !!manualSettings)));
+    detail === "account" || (detail === "cleanup" && section === "usuarios" && !!permissions.cleanup) ||
+    (detail === "manual" && !!manualSettings)));
   const payment = $derived(paymentLists && [...paymentLists.faculty, ...paymentLists.participants].find(row => row.folio === detail));
   const title = $derived(payment ? payment.ownerName || (payment.group ? "Pago colectivo" : "Pago individual") : selected?.cells[0]);
 
@@ -326,6 +329,9 @@
       {:else if section === "delegaciones"}
         <button class="primary" type="button" onclick={() => open("official")}>Crear delegación oficial</button>
       {:else if section === "usuarios"}
+        {#if permissions.cleanup}
+          <button type="button" onclick={() => open("cleanup")}>Limpiar registros</button>
+        {/if}
         <button class="primary" type="button" onclick={() => open("account")}>Crear cuenta</button>
       {/if}
     {/snippet}
@@ -375,7 +381,7 @@
   <dialog bind:this={dialog} use:showDialog onclose={close} oncancel={requestClose}
     oninput={() => dirty = true} aria-labelledby="staging-detail">
     <div class="dialog-head">
-      <h2 id="staging-detail">{title ?? ({ official: "Crear delegación oficial", manual: "Alta manual", account: "Crear cuenta" }[detail] ?? "")}</h2>
+      <h2 id="staging-detail">{title ?? ({ cleanup: "Limpiar registros", official: "Crear delegación oficial", manual: "Alta manual", account: "Crear cuenta" }[detail] ?? "")}</h2>
       <button type="button" class="iconbtn" disabled={busy} onclick={requestClose} aria-label="Cerrar detalle">×</button>
     </div>
     {#if message}<p class="notice" role="alert">{message}</p>{/if}
@@ -458,6 +464,22 @@
     {:else if detail === "manual"}
       {#if pending}{@render lookup()}{/if}
       <div hidden={!!pending}>{#key people}<StagingManualEntry {settings} count={people} {operatorId} requestId={manualKey} {submit} {busy} />{/key}</div>
+    {:else if detail === "cleanup" && permissions.cleanup}
+      {@const preview = permissions.cleanup}
+      <p><strong>Esta acción es irreversible.</strong> Se eliminarán {preview.registrations} registros,
+        {preview.groups} delegaciones oficiales y {preview.payments} solicitudes de pago de faculty.</p>
+      <p>También se eliminarán asignaciones, códigos, pagos, historial de los expedientes y correos pendientes.
+        Los comprobantes se retirarán por lotes cuando tengan más de una hora. Los correos enviados no se pueden retirar.</p>
+      <p>Se conservan el catálogo, las tarifas, las cuentas y la configuración. Cierra ambos formularios antes de continuar.</p>
+      <form method="POST" use:enhance={submit} data-review="¿Eliminar definitivamente todos los registros de esta edición?">
+        <input type="hidden" name="operation" value="clear_registrations" />
+        <input type="hidden" name="operatorId" value={operatorId} />
+        <input type="hidden" name="preview" value={JSON.stringify(preview)} />
+        <label>Escribe <strong>BORRAR {preview.edition}</strong> para confirmar
+          <input name="confirmation" required autocomplete="off" spellcheck="false" />
+        </label>
+        <button type="submit" disabled={busy}>Eliminar registros definitivamente</button>
+      </form>
     {:else if detail === "account"}
       <form method="POST" use:enhance={submit}>
         <input type="hidden" name="operation" value="user" />

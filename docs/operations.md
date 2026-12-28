@@ -30,6 +30,14 @@ Durante un alta manual, pulsa **Actualizar requisitos** si cambian los formatos 
 
 ## Promover cambios
 
+### Limpieza de registros
+
+En **Usuarios y permisos → Limpiar registros**, revisa la edición y los recuentos. Cierra las dos recepciones y termina las altas y envíos en curso. Exporta antes lo que necesites conservar. La confirmación escrita y el aviso final eliminan definitivamente expedientes, grupos, pagos, códigos, asignaciones, intentos, límites de recepción, auditoría por folio y cola de correo de la edición. No reinician secuencias ni retiran mensajes ya enviados. El trabajador retira comprobantes huérfanos de más de una hora en lotes de hasta 50.
+
+La base exige un administrador activo inscrito por UUID en `delegation.cleanup_operators` (dos plazas por proyecto, vacías por defecto). Un cambio de rol no otorga una plaza. Se conservan el evento, las cuentas, las tarifas, los límites por modalidad, el catálogo y el historial de limpiezas. En modo de correo real también se genera un acuse para el contacto al crear una delegación oficial manual.
+
+### Flujo de publicación
+
 1. Integra el trabajo en `dev` con commits que identifiquen el cambio. Comprueba `npm run check`, `npm run build` y, si cambias la base, `npm run db:check` con Supabase local iniciado.
 2. Abre un pull request de `dev` a `stage`. Revisa el check `verify`, el resultado esperado y las migraciones incluidas. Usa un merge commit para la promoción.
 3. Abre un pull request de `stage` a `main` cuando el alcance esté validado en staging. GitHub exige un pull request con `verify` en verde en `stage` y `main`. El workflow comprueba la rama de origen de cada promoción.
