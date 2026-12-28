@@ -89,7 +89,7 @@
   .report-scroll { max-height: 65vh; overflow: auto; }
   .report-scroll th, .report-scroll td { min-width: 10rem; vertical-align: top; white-space: pre-line; }
   .report-scroll tbody th { position: static; background: transparent; color: inherit; }
-  .report-scroll :is(th, td):nth-child(n+7):nth-child(-n+9) { min-width: 15rem; }
+  .report-scroll :is(th, td):nth-child(7) { min-width: 20rem; max-width: 28rem; overflow-wrap: anywhere; }
   @media (max-width: 650px) {
     .download { margin-inline-start: 0; width: 100%; }
   }
