@@ -7,10 +7,12 @@
     settings: Config["faculty"] | null; submit: SubmitFunction; busy: boolean; requestId: string; operatorId?: string;
   } = $props();
   let count = $state(1);
-  const total = $derived(settings?.unit_amount && settings.privacy_url ? settings.unit_amount * count : null);
+  const total = $derived(settings?.consentReady && settings.unit_amount && settings.privacy_url ? settings.unit_amount * count : null);
 </script>
 
-{#if !total}
+{#if settings && !settings.consentReady}
+  <p role="alert">Falta la versión del consentimiento de Faculty. Pide a Administración que la configure en «Reglamento y privacidad» y actualiza los requisitos.</p>
+{:else if !total}
   <p role="alert">No se pudo obtener la tarifa o el aviso de privacidad de Faculty. Actualiza los requisitos antes de confirmar el alta.</p>
 {/if}
 <form method="POST" enctype="multipart/form-data" use:enhance={submit}

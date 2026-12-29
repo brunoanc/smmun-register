@@ -115,6 +115,22 @@ begin
     data := data || jsonb_build_object('paymentRevision',
         public.staging_panel_snapshot('configuracion')#>>'{faculty,paymentRevision}');
     assert data->>'paymentRevision' is not null;
+    key := gen_random_uuid();
+    claim := faculty.reserve_submission(key,'staging-2027',staff,'old-notice',true,null);
+    insert into storage.objects(bucket_id,name) values ('delegation-receipts',claim->>'path');
+    update faculty.editions set privacy_url='/nuevo-aviso/' where edition='staging-2027';
+    result := faculty.finish_submission(key,(claim->>'ticket')::uuid,data,'{}',null);
+    assert result->>'error'='review_changed' and result->>'state'='rejected';
+    assert not exists(select from faculty.requests where idempotency_key=key);
+    data := data || jsonb_build_object('paymentRevision',
+        public.staging_panel_snapshot('configuracion')#>>'{faculty,paymentRevision}');
+
+    update delegation.editions set consent_version='manual-v2' where edition='staging-2027';
+    assert faculty.staging_manual_submit(staff,gen_random_uuid(),'old-consent','faculty/'||gen_random_uuid(),data)
+        ->>'error'='review_changed';
+    data := data || jsonb_build_object('paymentRevision',
+        public.staging_panel_snapshot('configuracion')#>>'{faculty,paymentRevision}');
+
     update delegation.registration_settings set clabe='012345678901234567' where edition='staging-2027';
     assert public.staging_panel_snapshot('configuracion')#>>'{faculty,clabe}'='012345678901234567';
     key := gen_random_uuid();
@@ -135,6 +151,7 @@ begin
     assert result->>'folio' is not null;
     insert into auth.users(id,raw_app_meta_data,is_anonymous) values(other_staff,'{"panel_role":"finance"}',false);
     assert faculty.replay_submission(key,staff,'jpeg')=result;
+    assert exists(select from faculty.requests where idempotency_key=key and consent_version='manual-v2');
     assert faculty.replay_submission(key,other_staff,'jpeg') is null;
     assert faculty.replay_submission(key,null,'jpeg') is null;
     assert faculty.replay_submission(key,staff,'other') is null;

@@ -276,10 +276,32 @@ test("Los cuatro roles comparten operación y separan administración y cobros",
         "faculty_refund", "faculty_correction", "faculty_codes", "faculty_copy", "faculty_resend", "faculty_overview",
         "cancel", "faculty_cancel"])
       assert.equal(canOperate(role, op), finance);
-    for (const op of ["user", "delegation_open", "faculty_open"])
+    for (const op of ["user", "save_settings"])
       assert.equal(canOperate(role, op), !finance);
-    assert.equal(canOperate(role, "unknown"), false);
+    for (const op of ["delegation_open", "faculty_open", "unknown"])
+      assert.equal(canOperate(role, op), false);
   }
+});
+
+test("La configuración muestra aperturas y restricciones sin exportar los datos bancarios", () => {
+  const config = {
+    public_name: "Modelo 2028", modalities: { official1: "closed", independent2: "waitlist" },
+    delegations: { is_open: false, upcoming: true, starts_on: "2028-05-29", min_age: 11, max_age: null,
+      individual_amount: 22000, pair_amount: 43000, max_committee_preferences: 4, max_delegation_preferences: 6 },
+    faculty: { is_open: true, consentReady: true, upcoming: false, clabe: "012345678901234567", unit_amount: 20000,
+      min_roster_size: 5, min_expansion_size: 2, requirements: { maxReceiptBytes: 1250000 } },
+  };
+  const table = stagingTable("configuracion", config);
+  const values = Object.fromEntries(table.rows.map(row => [row.id, row.cells[2]]));
+  assert.equal(values.delegation, "Próximamente");
+  assert.equal(values.faculty, "Abierto");
+  assert.equal(values.modalities, "2 de 4 restringidas");
+  assert.equal(values.receipts, "1.25 MB");
+  assert.equal(values.ages, "Desde 11 años");
+  assert.ok(!tableCsv(table.columns, table.rows).includes(config.faculty.clabe));
+  config.faculty.consentReady = false;
+  const blocked = stagingTable("configuracion", config).rows.find(row => row.id === "faculty");
+  assert.equal(blocked.cells[2], "Falta versión de consentimiento");
 });
 
 test("El alta manual conserva el orden de las preferencias disponibles antes de aplicar los límites", () => {
@@ -379,12 +401,13 @@ test("El comprobante manual respeta las extensiones exactas y el menor límite",
 test("Los documentos se abren en el sitio público y conservan las URL absolutas", () => {
   const website = "https://example.org/prueba";
   assert.equal(documentUrl("/privacidad/", website), website + "/privacidad/");
-  assert.equal(documentUrl("/", website), website + "/");
   assert.equal(documentUrl("/aviso%20legal/?v=1#datos", website), website + "/aviso%20legal/?v=1#datos");
   assert.equal(documentUrl("/reglamento.pdf", "https://example.org/"), "https://example.org/reglamento.pdf");
   const absolute = "https://docs.example.org/aviso?v=2#datos";
   assert.equal(documentUrl(absolute, website), absolute);
-  for (const path of [null, "//otro.example", "/\\otro.example", "javascript:alert(1)", "/aviso de privacidad/",
+  const international = "https://niñez.example/aviso";
+  assert.equal(documentUrl(international, website), international);
+  for (const path of [null, "/", "//otro.example", "/\\otro.example", "javascript:alert(1)", "/aviso de privacidad/",
     "/aviso\\legal", "/aviso\tlegal", "https://example.org/aviso legal", "https://example.org/aviso\\legal"]) {
     assert.equal(documentUrl(path, website), null);
   }

@@ -178,12 +178,13 @@ rollback;
 -- A separate edition and accounts without legacy flags.
 begin;
 insert into delegation.editions values ('our-spark-2027',false,'2027-05-14',10000,20000,
-    'Pago','finance@example.test','https://example.test','v1','https://example.test','v1','v1','Aviso','Consentimiento');
+    'Pago','finance@example.test','https://example.test','https://example.test','v1','v1','v1','Aviso','Consentimiento');
 insert into faculty.editions values ('our-spark-2027',false,10000,'Pago','https://example.test','v1');
 do $roles$
 declare
     actor uuid := gen_random_uuid();
     profile text;
+    legacy_action text;
     person uuid;
     administrative boolean;
 begin
@@ -199,9 +200,16 @@ begin
         assert public.staging_panel_receipt_path('participant',person)='qa.pdf';
         assert delegation.staging_receipt_visible('qa.pdf');
         assert jsonb_array_length(public.staging_assignment_desk()->'rows')=1;
-        perform public.staging_panel_action('tariffs','','{"individual":10000,"pair":20000,"faculty":10000}');
+        perform public.staging_panel_action('tariffs','',jsonb_build_object('individual',10000,'pair',20000,
+            'faculty',10000,'expected',public.staging_registration_settings()->>'revision'));
+        foreach legacy_action in array array['delegation_open','faculty_open'] loop
+            begin
+                perform public.staging_panel_action(legacy_action,'','{"open":true}');
+                assert false, 'Se aceptó una apertura sin revisión';
+            exception when insufficient_privilege then null; end;
+        end loop;
         begin
-            perform public.staging_panel_action('delegation_open','','{"open":true}');
+            perform public.staging_save_settings('delegation','{"state":"open"}',public.staging_registration_settings()->>'revision');
             assert administrative;
         exception when insufficient_privilege then assert not administrative; end;
         begin

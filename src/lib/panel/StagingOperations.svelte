@@ -5,24 +5,25 @@
   import { navigating, page } from "$app/state";
   import OfficialGroupForm from "./OfficialGroupForm.svelte";
   import RunHistory from "./RunHistory.svelte";
+  import RegistrationSettings from "./RegistrationSettings.svelte";
   import SettingsMenu from "./SettingsMenu.svelte";
   import Finance from "./Finance.svelte";
   import Listing from "./Listing.svelte";
   import Overview from "./Overview.svelte";
   import StagingManualEntry from "./StagingManualEntry.svelte";
   import {
-    assignmentLabel, auditLabel, configRows, dateLabel, exportTable, money, paymentStatus, pesosToCents,
+    assignmentLabel, auditLabel, configRows, dateLabel, exportTable, money, paymentStatus, periodLabels, pesosToCents,
     roleNames, stagingTable, titleFor, type AssignmentStatus, type Audit, type Catalog, type Config, type Group,
     type OverviewSnapshot, type PaymentLists, type Registration, type Staff,
   } from "./staging-presentation";
   import { reserveManualSubmission } from "./manual-submission";
   import type { Section } from "./navigation";
 
-  let { permissions, section, recoveryOnly, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
+  let { permissions, section, editionName, recoveryOnly, snapshot, assignments, manualSettings, people, requestId, operatorId, notice, clearNotice }: {
     permissions: { administration: boolean; finance: boolean; cleanup?: {
       edition: string; registrations: number; groups: number; payments: number;
     } | null };
-    section: Section; recoveryOnly: boolean; snapshot: unknown; assignments: unknown;
+    section: Section; editionName: string; recoveryOnly: boolean; snapshot: unknown; assignments: unknown;
     manualSettings: unknown; people: number; requestId: string; operatorId?: string; notice?: HTMLParagraphElement;
     clearNotice: () => void;
   } = $props();
@@ -51,9 +52,10 @@
   const creatingGroup = $derived(section === "delegaciones" && detail === "official");
   const needsSettings = $derived.by(() => {
     if (detail === "manual") return Array.isArray(settings) && settings.some(({ status }) =>
-      !status || (status.open && status.paymentRequired && status.amount == null));
+      !status || status.versionsReady === false ||
+      (status.open && (!status.privacyUrl || (status.paymentRequired && status.amount == null))));
     const faculty = settings as Config["faculty"] | null;
-    return creatingGroup && (!faculty?.unit_amount || !faculty.privacy_url);
+    return creatingGroup && (!faculty?.consentReady || !faculty.unit_amount || !faculty.privacy_url);
   });
 
   $effect(() => {
@@ -81,7 +83,7 @@
   let participant = $state(0);
   const detailLabel: Record<string, string> = {
     reason: "Motivo", previous_representation: "Representación anterior", representation: "Representación",
-    open: "Recepción abierta", participant: "Participante", individual: "Individual",
+    open: "Recepción abierta", state: "Estado de recepción", participant: "Participante", individual: "Individual",
     pair: "Codelegación", faculty: "Faculty por persona",
   };
   const selected = $derived(table.rows.find(row => row.id === detail));
@@ -210,7 +212,7 @@
           if (operation === "manual_settings") {
             if (result.type === "success" && result.data && "manualSettings" in result.data) {
               settings = result.data.manualSettings;
-              message = needsSettings ? "Aún faltan requisitos por consultar. Vuelve a intentarlo."
+              message = needsSettings ? "Aún faltan requisitos. Revisa los avisos del formulario."
                 : "Requisitos actualizados. Revisa los datos antes de confirmar.";
             } else {
               message = "No se pudieron actualizar los requisitos. Vuelve a intentarlo.";
@@ -359,7 +361,7 @@
       <header>
         <div>
           <h2>Sincronización del catálogo</h2>
-          <p>Edición Our Spark 2027 · {catalog.schedule?.active ? "Programada cada 20 minutos" :
+          <p>Edición {editionName} · {catalog.schedule?.active ? "Programada cada 20 minutos" :
             catalog.schedule ? "Programación pausada" : "Sincronización manual"}</p>
         </div>
         <button class="textbtn" type="button" onclick={refreshCatalog} disabled={refreshing}>
@@ -444,7 +446,7 @@
         <p role="status">El expediente no está disponible en este momento.</p>
       {/if}
       <button type="button" onclick={close}>Volver al pago</button>
-    {:else if selected}
+    {:else if selected && section !== "configuracion"}
       <dl>
         {#each table.columns.slice(1) as column, i (column)}
           <dt>{column}</dt><dd>{selected.cells[i + 1]}</dd>
@@ -493,16 +495,11 @@
     {:else if section === "configuracion"}
       {@const config = snapshot as Config}
       {@const setting = configRows(config).find(row => row.id === detail)}
-      {#if permissions.administration && (detail === "faculty" || detail === "delegation")}
-        {@const openNow = detail === "faculty" ? config.faculty.is_open : config.delegations.is_open}
-        <form method="POST" use:enhance={submit} data-review={"¿" + (openNow ? "Cerrar" : "Abrir") + " la recepción pública de " + setting?.title + "?"}>
-          <input type="hidden" name="operation" value={detail + "_open"} />
-          <input type="hidden" name="open" value={String(!openNow)} />
-          <button class="primary" disabled={busy}>{openNow ? "Cerrar" : "Abrir"} registro de {setting?.title}</button>
-        </form>
-      {:else if setting?.section === "Tarifa"}
+      {#if setting?.section === "Tarifa"}
         <form method="POST" use:enhance={submit} data-review="¿Guardar estos cambios en pesos mexicanos?">
           <input type="hidden" name="operation" value="tariffs" />
+          <input type="hidden" name="operatorId" value={operatorId} />
+          <input type="hidden" name="expected" value={config.revision} />
           <p>Escribe las tarifas en pesos mexicanos. Por ejemplo, 250.50. Se revisarán juntas antes de guardar.</p>
           {#each Object.entries({ individual: config.delegations.individual_amount, pair: config.delegations.pair_amount, faculty: config.faculty.unit_amount }) as [key, amount] (key)}
             <label>{detailLabel[key]} (MXN)
@@ -511,8 +508,8 @@
           {/each}
           <button class="primary" disabled={busy}>Guardar tarifas</button>
         </form>
-      {:else if setting?.url}
-        <p><a href={setting.url} target="_blank" rel="noreferrer">Abrir documento ↗</a></p>
+      {:else if setting}
+        <RegistrationSettings {config} {operatorId} setting={setting.id} editable={permissions.administration} {busy} {submit} />
       {/if}
     {:else if section === "delegaciones"}
       {@const group = (snapshot as Group[]).find(row => row.folio === detail)}
@@ -570,6 +567,7 @@
             {#if detailLabel[key]}
               <dt>{detailLabel[key]}</dt>
               <dd>{typeof value === "boolean" ? (value ? "Sí" : "No") :
+                key === "state" ? periodLabels[value as keyof typeof periodLabels] :
                 ["individual", "pair", "faculty"].includes(key) ? money(Number(value)) : value}</dd>
             {/if}
           {/each}
