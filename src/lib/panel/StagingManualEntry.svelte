@@ -10,6 +10,8 @@
   type Status = {
     startsOn: string; amount: number | null; open: true; state: "open" | "waitlist"; paymentRequired: boolean;
     rulesVersion: string; paymentRevision: string; consentVersion: string;
+    medicalConsent?: string | null; guardianConsent?: string | null;
+    privacyUrl: string | null; rulesUrl: string | null;
     edition: string; clabe: string | null; instructions: string;
     requirements: ReceiptRequirements & {
       minAge: number; maxAge: number | null; maxCommitteePreferences: number; maxDelegationPreferences: number;
@@ -19,8 +21,10 @@
   let { settings, count: initialCount, requestId, operatorId, submit, busy }: {
     settings: unknown; count: number; requestId: string; operatorId?: string; submit: SubmitFunction; busy: boolean;
   } = $props();
-  type Mode = { count: number; official: boolean; status: Status | { open: false; state: "closed" | "upcoming" } | null };
+  type Mode = { count: number; official: boolean; status: Status | { open: false; state: "closed" | "upcoming"; versionsReady?: false } | null };
   const modes = $derived(settings as Mode[]);
+  const missingVersions = $derived(modes.some(({ status }) => status?.open === false && status.versionsReady === false));
+  const versionsMessage = "Falta la versión del consentimiento o del reglamento. Pide a Administración que la configure en «Reglamento y privacidad» y actualiza los requisitos.";
   function firstOpen() {
     const preferred = modes.findIndex(mode => mode.count === initialCount && mode.status?.open);
     return preferred >= 0 ? preferred : modes.findIndex(mode => mode.status?.open);
@@ -67,7 +71,9 @@
 
 <div>
   {#if !mode}
-    <p role="alert">{modes.some(item => !item.status) ? "No se pudieron cargar todas las modalidades. Reintenta la consulta." : "No hay modalidades disponibles. Actualiza los requisitos cuando abra el registro."}</p>
+    <p role="alert">{missingVersions ? versionsMessage : modes.some(item => !item.status)
+      ? "No se pudieron cargar todas las modalidades. Reintenta la consulta."
+      : "No hay modalidades disponibles. Actualiza los requisitos cuando abra el registro."}</p>
   {:else}
   <p>Verifica los datos del participante antes de guardar el alta.</p>
   <form method="POST" enctype="multipart/form-data" use:enhance={submit}
@@ -89,7 +95,7 @@
     {#if !status}
       <p role="alert">No se pudieron consultar los requisitos de esta modalidad. Actualízalos antes de confirmar el alta.</p>
     {:else if !status.open}
-      <p role="alert">La modalidad seleccionada no está disponible. Elige otra o actualiza los requisitos cuando vuelva a abrir.</p>
+      <p role="alert">{missingVersions ? versionsMessage : "La modalidad seleccionada no está disponible. Elige otra o actualiza los requisitos cuando vuelva a abrir."}</p>
     {:else if modes.some(item => !item.status)}
       <p role="status">No se pudieron consultar todas las modalidades.</p>
     {/if}
@@ -179,11 +185,19 @@
     {/if}
     {#if status?.open}
     <h3>4. Revisión y consentimiento</h3>
-    {#key status}
-      <label><input type="checkbox" name="consent" required /> Se confirmaron los datos y se aceptaron el reglamento y el protocolo del SMMUN.</label>
-    {/key}
+    {#if status.medicalConsent}<p>{status.medicalConsent}</p>{/if}
+    {#if status.guardianConsent}<p>{status.guardianConsent}</p>{/if}
+    {#if status.rulesUrl}<a href={status.rulesUrl} target="_blank" rel="noreferrer">Consultar reglamento ({status.rulesVersion}) ↗</a>{/if}
+    {#if status.privacyUrl}
+      <a href={status.privacyUrl} target="_blank" rel="noreferrer">Consultar aviso de privacidad ↗</a>
+      {#key status}
+        <label><input type="checkbox" name="consent" required /> Se confirmaron los datos y se aceptaron el reglamento y el protocolo del SMMUN.</label>
+      {/key}
+    {:else}
+      <p role="alert">No se pudo obtener el aviso de privacidad. Actualiza los requisitos antes de confirmar el alta.</p>
     {/if}
-    <button class="spark-button--primary" disabled={busy || !status?.open || missingTariff}>Guardar registro manual</button>
+    {/if}
+    <button class="spark-button--primary" disabled={busy || !status?.open || !status.privacyUrl || missingTariff}>Guardar registro manual</button>
   </form>
   {/if}
   <dialog bind:this={confirmation} aria-labelledby="mode-title" aria-describedby="mode-description"

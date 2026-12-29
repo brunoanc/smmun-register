@@ -8,10 +8,16 @@ declare
     blank text;
     link text;
 begin
-    foreach link in array array['/', '/privacidad/', '/aviso%20legal/?v=1#datos', 'https://example.invalid/aviso?v=1#datos'] loop
+    foreach link in array array['/privacidad/', '/aviso%20legal/?v=1#datos', 'https://example.invalid/aviso?v=1#datos',
+        'https://niñez.example/aviso', 'https://xn--niez-hqa.example/aviso', 'https://example.org/א',
+        'https://example.org:8443/aviso', 'http://127.0.0.1:80/', 'https://[::1]:443/aviso'] loop
+        assert delegation.document_url(link,'/privacidad/')=link;
         update faculty.editions set privacy_url=link where edition='faculty-sql';
     end loop;
-    foreach link in array array['//example.invalid', '/aviso de privacidad/', '/aviso\legal', '/\otro.example',
+    foreach link in array array['/', '//example.invalid', '/aviso de privacidad/', '/aviso\legal', '/\otro.example',
+        'https://abcא.example.org/aviso', 'https://xn--á.example/aviso',
+        'https://docs.１２３/aviso', 'https://docs.0xＦＦ/aviso', 'https://docs.0ｘff/aviso',
+        'https://example.org:bad/notice', 'https://example.org:65536/', 'https://[:::]/', 'http://256.0.0.1/', 'http://091.0.0.1/',
         E'/aviso\tlegal', 'https://example.invalid/aviso legal', 'https://example.invalid/aviso\legal'] loop
         begin
             update faculty.editions set privacy_url=link where edition='faculty-sql';
@@ -20,14 +26,13 @@ begin
         end;
     end loop;
     foreach blank in array array[null,'','   ',E'\t\n'] loop
-        update faculty.editions set is_open=false,instructions=blank where edition='faculty-sql';
         begin
+            update faculty.editions set is_open=false,instructions=blank where edition='faculty-sql';
             update faculty.editions set is_open=true where edition='faculty-sql';
             raise exception 'La recepción abrió sin instrucciones de pago';
         exception when check_violation then null;
         end;
     end loop;
-    update faculty.editions set is_open=true,instructions='Pago de prueba' where edition='faculty-sql';
 end $$;
 
 do $$
@@ -37,27 +42,46 @@ declare
         {"firstName":"Luis","lastName":"Dos"},{"firstName":"Ana","lastName":"Tres"},{"firstName":"Sol","lastName":"Cuatro"}]}';
     initial_key uuid := gen_random_uuid();
     expansion_key uuid := gen_random_uuid();
+    initial_notice uuid;
+    expansion_notice uuid;
     result jsonb;
     expansion jsonb;
     external_folio text;
 begin
     assert faculty.fees('unpublished')='{"edition":"unpublished","individual":null,"codelegation":null,
         "officialPerPerson":null,"minRosterSize":4}'::jsonb;
-    insert into delegation.editions(edition,starts_on,payment_instructions,privacy_url,rules_version,pair_amount)
-    values('faculty-sql','2027-05-25','','/privacidad/','1',10001);
+    assert faculty.status('faculty-sql')='{"open":false,"state":"closed"}'::jsonb;
+    assert faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-initial', initial_data)->>'error'='closed';
+    assert faculty.register('faculty-sql', gen_random_uuid(), 'manual', 'faculty/'||gen_random_uuid(),
+        initial_data, gen_random_uuid())->>'error'='closed';
+    insert into delegation.editions(edition,starts_on,payment_instructions,privacy_url,rules_version,pair_amount,consent_version)
+    values('faculty-sql','2027-05-25','','/privacidad/','1',10001,' ');
+    assert faculty.status('faculty-sql')->>'state'='closed';
+    assert faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-initial', initial_data)->>'error'='closed';
+    update delegation.editions set consent_version=U&'\FEFF' where edition='faculty-sql';
+    assert faculty.status('faculty-sql')->>'state'='closed';
+    assert faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-initial', initial_data)->>'error'='closed';
+    assert faculty.register('faculty-sql', gen_random_uuid(), 'manual', 'faculty/'||gen_random_uuid(),
+        initial_data, gen_random_uuid())->>'error'='closed';
+    assert not exists(select from faculty.groups where edition='faculty-sql');
+    update delegation.editions set consent_version='general-1' where edition='faculty-sql';
+    assert faculty.status('faculty-sql')->>'state'='open';
     assert faculty.fees('faculty-sql')->>'codelegation'='10001';
     assert faculty.status('faculty-sql')->>'clabe' is null;
     update faculty.editions set min_roster_size=5, min_expansion_size=2 where edition='faculty-sql';
     assert faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-initial', initial_data)->>'error'='review_changed';
     assert faculty.status('faculty-sql')#>>'{requirements,minRosterSize}'='5';
     update faculty.editions set min_roster_size=4 where edition='faculty-sql';
+    update faculty.editions set privacy_url='/aviso/' where edition='faculty-sql' returning notice_revision into initial_notice;
     result := faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-initial', initial_data);
     external_folio := result->>'folio';
     if external_folio is null then raise exception 'No se creó el folio'; end if;
+    update delegation.editions set consent_version='' where edition='faculty-sql';
     result := faculty.submit('faculty-sql', initial_key, 'initial', 'faculty/test-retry', initial_data);
     if result->>'folio' is distinct from external_folio or result->'replay' is distinct from 'true'::jsonb then
         raise exception 'El reintento debe recuperar el folio';
     end if;
+    update delegation.editions set consent_version='general-1' where edition='faculty-sql';
 
     update faculty.editions set unit_amount = 15000 where edition = 'faculty-sql';
     expansion := jsonb_build_object('kind','expansion','edition','faculty-sql','folio',external_folio,
@@ -67,8 +91,16 @@ begin
     expansion := expansion || '{"unitAmount":15000}';
     assert faculty.submit('faculty-sql', expansion_key, 'expansion','faculty/test-expansion',expansion)->>'error'='review_changed';
     update faculty.editions set min_expansion_size=1 where edition='faculty-sql';
+    update faculty.editions set privacy_url='/nuevo-aviso/' where edition='faculty-sql' returning notice_revision into expansion_notice;
     result := faculty.submit('faculty-sql', expansion_key, 'expansion', 'faculty/test-expansion', expansion);
     if result->>'folio' is distinct from external_folio then raise exception 'La ampliación debe conservar el folio'; end if;
+
+    update faculty.editions set privacy_url='/aviso/' where edition='faculty-sql';
+    assert initial_notice <> expansion_notice;
+    assert exists(select from faculty.requests where idempotency_key=initial_key and consent_version='general-1'
+        and notice_revision=initial_notice and privacy_url='/aviso/');
+    assert exists(select from faculty.requests where idempotency_key=expansion_key and consent_version='general-1'
+        and notice_revision=expansion_notice and privacy_url='/nuevo-aviso/');
 
     if (select array_agg(expected_amount order by people) from faculty.requests where edition = 'faculty-sql')
         is distinct from array[15000,50000]::bigint[] then raise exception 'Importes históricos incorrectos'; end if;
