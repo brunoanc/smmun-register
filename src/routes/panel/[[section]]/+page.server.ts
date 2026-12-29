@@ -146,7 +146,7 @@ export const actions: Actions = {
       const { error: dbError } = await supabase.rpc("staging_save_settings", { setting, input, expected });
       if (dbError?.message === "stale_settings") return fail(409, { message: staleSettings });
       if (dbError?.message === "incomplete_delegation_settings" || dbError?.message.includes("production_open_requires_complete_settings")) {
-        return fail(400, { message: "Revisa las tarifas, instrucciones, correo de Finanzas, aviso de privacidad HTTPS y versiones antes de abrir delegaciones." });
+        return fail(400, { message: "Revisa las tarifas, instrucciones, correo de Finanzas y versión del consentimiento antes de abrir delegaciones." });
       }
       if (dbError?.message === "rules_version_required") {
         return fail(400, { message: "Para cambiar el enlace del reglamento, escribe una nueva versión y guarda ambos cambios juntos." });
@@ -156,7 +156,7 @@ export const actions: Actions = {
       }
       if (dbError?.message === "faculty_consent_required") return fail(400, { message: missingFacultyConsent });
       if (dbError?.message.includes("faculty_open_settings")) {
-        return fail(400, { message: "Para abrir Faculty se necesitan tarifa, instrucciones de pago y aviso de privacidad." });
+        return fail(400, { message: "Para abrir Faculty se necesitan tarifa e instrucciones de pago." });
       }
       if (dbError) return fail(400, { message: "No se guardaron los cambios. Revisa los valores de la configuración." });
       return { message: auditLabel("settings_" + setting) + " · Guardado" };

@@ -29,7 +29,7 @@
       <label>Inicio del modelo<input type="date" name="starts_on" value={d.starts_on} required /></label>
       <p>La fecha de inicio determina la edad de los participantes.</p>
     {:else if setting === "faculty" || setting === "delegation"}
-      {@const missingVersions = !f.consentReady || (setting === "delegation" && !d.rules_version.trim())}
+      {@const missingVersions = !f.consentReady}
       <label>Recepción pública
         <select name="state" value={periodState(setting === "faculty" ? f : d)}>
           {#each Object.entries(periodLabels) as [key, label] (key)}
@@ -42,7 +42,7 @@
           {#if f.is_open}La recepción pública se abrirá al configurarla, salvo que guardes otro estado antes.{/if}
         </p>
       {:else if missingVersions}
-        <p role="alert">Configura las versiones del consentimiento y del reglamento en «Reglamento y privacidad» para habilitar las altas públicas y manuales.</p>
+        <p role="alert">Configura la versión del consentimiento en «Reglamento y privacidad» para habilitar las altas públicas y manuales.</p>
       {:else}
         <p>Próximamente mantiene la recepción cerrada hasta que la abras. Las altas manuales siguen disponibles.</p>
       {/if}
@@ -101,23 +101,23 @@
         </div>
       </fieldset>
     {:else if setting === "documents"}
-      <p>Usa enlaces completos que empiecen con https://.</p>
+      <p>Los enlaces son opcionales. Usa https:// para documentos externos. Si dejas un aviso vacío, se usará el aviso de privacidad del sitio.</p>
       <label>Enlace del reglamento (opcional)<input name="rules_url" type="url" value={d.rules_url ?? ""} /></label>
       {#if config.links.rules_url}<a href={config.links.rules_url} target="_blank" rel="noreferrer">Abrir reglamento actual ↗</a>{/if}
-      <label>Versión del reglamento<input name="rules_version" value={d.rules_version} maxlength="1000" required /></label>
-      <p>Si cambia el enlace o el contenido del reglamento, usa una versión que no hayas publicado antes en esta edición.</p>
+      <label>Versión del reglamento<input name="rules_version" value={!d.rules_url && d.rules_version.startsWith("no-rules:") ? "" : d.rules_version} maxlength="1000" /></label>
+      <p>Si aún no hay reglamento, deja el enlace y la versión vacíos. Si cambia el enlace o el contenido del reglamento, usa una versión que no hayas publicado antes en esta edición.</p>
       {#each ([
         ["privacy_url", "Aviso de privacidad de delegaciones", d.privacy_url],
         ["faculty_privacy_url", "Aviso de privacidad de Faculty", f.privacy_url],
       ] as const) as [key, label, path] (key)}
-        <label>{label}<input type="url" name={key} value={path ?? ""} required={key === "privacy_url" || (key === "faculty_privacy_url" && f.is_open)} /></label>
+        <label>{label}<input type="url" name={key} value={path === "/privacidad/" ? "" : path ?? ""} placeholder="Aviso del sitio" /></label>
         {#if config.links[key]}<a href={config.links[key]} target="_blank" rel="noreferrer">Abrir documento actual ↗</a>{/if}
       {/each}
-      <label>Versión del aviso de delegaciones<input name="privacy_version" maxlength="1000" value={d.privacy_version ?? ""} required /></label>
+      <label>Versión del aviso de delegaciones<input name="privacy_version" maxlength="1000" value={d.privacy_version ?? ""} /></label>
       {#if opensFaculty}
         <p role="alert">Al guardar la versión del consentimiento se abrirá la recepción pública de Faculty. Para mantenerla cerrada, cambia primero el estado de Faculty a «Cerrado» o «Próximamente».</p>
       {/if}
-      <label>Versión del consentimiento<input name="consent_version" value={d.consent_version} maxlength="1000" required /></label>
+      <label>Versión del consentimiento<input name="consent_version" value={d.consent_version} maxlength="1000" required={d.is_open || f.is_open} /></label>
       <p>Si reemplazas un aviso sin cambiar su enlace, actualiza esta versión. Tanto delegaciones como Faculty deberán volver a confirmar el consentimiento en los formularios abiertos.</p>
     {/if}
   </fieldset>

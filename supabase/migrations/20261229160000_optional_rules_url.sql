@@ -15,8 +15,9 @@ begin
                 not is_open or (individual_amount is not null and pair_amount is not null
                 and btrim(payment_instructions)<>'' and finance_email like '%@%.%'
                 and (rules_url is null or rules_url like 'https://_%')
-                and privacy_url like 'https://_%' and btrim(rules_version)<>''
-                and btrim(privacy_version)<>'' and btrim(consent_version)<>''));
+                and (privacy_url='/privacidad/' or privacy_url like 'https://_%')
+                and btrim(rules_version)<>''
+                and btrim(consent_version)<>''));
     end if;
 end $migration$;
 
@@ -57,7 +58,7 @@ begin
         if name='receipt_extensions' then continue; end if;
         value := input->>name;
         if jsonb_typeof(input->name) <> 'string' or value <> btrim(value)
-            or (delegation.js_trim(value) = '' and name not in ('clabe','max_age','rules_url','faculty_privacy_url','instructions')) then
+            or (delegation.js_trim(value) = '' and setting <> 'documents' and name not in ('clabe','max_age','instructions')) then
             raise invalid_parameter_value;
         end if;
         -- JavaScript counts each supplementary character as two UTF-16 code units.
@@ -84,6 +85,31 @@ begin
 
     -- Record changed field names only. Never persist bank details or legal text in the audit log.
     if setting in ('payment','documents') then
+        if setting='documents' then
+            if delegation.js_trim(input->>'consent_version')='' and
+                ((previous#>>'{delegations,is_open}')::boolean or (previous#>>'{faculty,is_open}')::boolean) then
+                raise invalid_parameter_value;
+            end if;
+            -- Older clients require a nonempty review token even without a rules document.
+            if input->>'rules_url'='' then
+                if delegation.js_trim(input->>'rules_version')='' or
+                    (nullif(previous#>>'{delegations,rules_url}','') is not null and
+                     input->>'rules_version'=previous#>>'{delegations,rules_version}') then
+                    input := jsonb_set(input,'{rules_version}',to_jsonb(case
+                        when nullif(previous#>>'{delegations,rules_url}','') is null and
+                            previous#>>'{delegations,rules_version}' like 'no-rules:%'
+                        then previous#>>'{delegations,rules_version}'
+                        else 'no-rules:' || gen_random_uuid()::text end));
+                end if;
+            elsif delegation.js_trim(input->>'rules_version')='' or input->>'rules_version' like 'no-rules:%' then
+                raise exception 'rules_version_required';
+            end if;
+            foreach name in array array['privacy_url','faculty_privacy_url'] loop
+                if input->>name='' then
+                    input := jsonb_set(input,array[name],to_jsonb('/privacidad/'::text));
+                end if;
+            end loop;
+        end if;
         fields := array(
             select field from unnest(fields) field
             where input->>field is distinct from coalesce(case field
@@ -103,13 +129,20 @@ begin
                 and individual_amount is not null and pair_amount is not null
                 and delegation.js_trim(payment_instructions)<>'' and finance_email like '%@%.%'
                 and (rules_url is null or (rules_url like 'https://_%' and delegation.document_url(rules_url,'')=rules_url))
-                and privacy_url like 'https://_%'
-                and delegation.document_url(privacy_url,'')=privacy_url
-                and delegation.js_trim(rules_version)<>'' and delegation.js_trim(privacy_version)<>''
+                and (privacy_url in ('','/privacidad/') or (privacy_url like 'https://_%' and delegation.document_url(privacy_url,'')=privacy_url))
+                and (rules_url is null or delegation.js_trim(rules_version)<>'')
                 and delegation.js_trim(consent_version)<>''
             ) then raise exception 'incomplete_delegation_settings'; end if;
+            if value='open' then
+                update delegation.editions set rules_version='no-rules:' || gen_random_uuid()::text
+                where edition=target and rules_url is null and delegation.js_trim(rules_version)='';
+                update delegation.editions set privacy_url='/privacidad/' where edition=target and privacy_url='';
+            end if;
             update delegation.editions set is_open=value='open', upcoming=value='upcoming' where edition=target;
         else
+            if value='open' then
+                update faculty.editions set privacy_url='/privacidad/' where edition=target and privacy_url is null;
+            end if;
             update faculty.editions set is_open=value='open', upcoming=value='upcoming' where edition=target;
         end if;
     elsif setting='modalities' then
@@ -158,6 +191,7 @@ begin
     elsif setting='documents' then
         foreach name in array array['rules_url','privacy_url','faculty_privacy_url'] loop
             value := input->>name;
+            if name <> 'rules_url' and value='/privacidad/' then continue; end if;
             if value <> delegation.document_url(value,'') or (value <> '' and value not like 'https://_%') then
                 raise invalid_parameter_value;
             end if;

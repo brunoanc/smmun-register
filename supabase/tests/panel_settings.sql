@@ -120,8 +120,8 @@ begin
     alter table delegation.editions add constraint production_open_requires_complete_settings check (
         not is_open or (individual_amount is not null and pair_amount is not null
         and btrim(payment_instructions)<>'' and finance_email like '%@%.%'
-        and (rules_url is null or rules_url like 'https://_%') and privacy_url like 'https://_%'
-        and btrim(rules_version)<>'' and btrim(privacy_version)<>'' and btrim(consent_version)<>''));
+        and (rules_url is null or rules_url like 'https://_%') and (privacy_url='/privacidad/' or privacy_url like 'https://_%')
+        and btrim(rules_version)<>'' and btrim(consent_version)<>''));
     assert not has_function_privilege('delegation_intake',
         'delegation.submit(text,uuid,text,text,jsonb,text[],boolean)','execute');
     snapshot := delegation.staging_manual_status(actor,1,false);
@@ -135,11 +135,13 @@ begin
     exception when raise_exception then assert sqlerrm='incomplete_delegation_settings'; end;
     perform public.staging_save_settings('payment','{"finance_email":"finance@example.test","clabe":"","instructions":"Grupo","payment_instructions":"Pago"}',
         public.staging_registration_settings()->>'revision');
-    perform public.staging_save_settings('documents','{"privacy_version":"p1","rules_url":"","rules_version":"v1b",
-        "privacy_url":"https://example.test/inicial","faculty_privacy_url":"https://example.test/faculty/","consent_version":"v1"}',
+    perform public.staging_save_settings('documents','{"privacy_version":"","rules_url":"","rules_version":"",
+        "privacy_url":"","faculty_privacy_url":"","consent_version":"v1"}',
         public.staging_registration_settings()->>'revision');
     perform public.staging_save_settings('delegation','{"state":"open"}',public.staging_registration_settings()->>'revision');
-    assert (select is_open and rules_url is null from delegation.editions where edition='settings-test');
+    assert faculty.status('settings-test')->>'privacyUrl'='/privacidad/';
+    assert (select is_open and rules_url is null and rules_version like 'no-rules:%'
+        and privacy_url='/privacidad/' and privacy_version='' from delegation.editions where edition='settings-test');
     assert not (delegation.status('settings-test',1,false) ?| array['medicalConsent','guardianConsent']);
     assert public.staging_panel_snapshot('auditoria') @> '[
         {"operation":"settings_faculty","detail":{"state":"upcoming"}},
