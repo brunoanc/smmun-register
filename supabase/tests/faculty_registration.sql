@@ -117,7 +117,7 @@ begin
 
     update faculty.requests set received_at='2027-01-09T05:59:59Z' where idempotency_key=expansion_key;
     assert faculty.submission_status(expansion_key)->>'receivedOn'='2027-01-08';
-    assert (select consent and privacy_version is null and roster[1]='María José de la Cruz Pérez'
+    assert (select consent and privacy_version='v1' and roster[1]='María José de la Cruz Pérez'
         from faculty.requests where idempotency_key=initial_key);
     update faculty.editions set is_open = false where edition = 'faculty-sql';
     if faculty.status('faculty-sql') is distinct from '{"open":false,"state":"closed"}'::jsonb or
