@@ -32,7 +32,7 @@ export type Config = {
     upcoming: boolean; payment_instructions: string; min_age: number; max_age: number | null;
     max_committee_preferences: number; max_delegation_preferences: number;
     rules_url: string | null; privacy_url: string; rules_version: string; consent_version: string };
-  faculty: { is_open: boolean; consentReady: boolean; unit_amount: number | null; privacy_url: string | null;
+  faculty: { rules_url: string | null; rules_version: string | null; privacy_version: string | null; is_open: boolean; consentReady: boolean; unit_amount: number | null; privacy_url: string | null;
     upcoming: boolean; min_roster_size: number; min_expansion_size: number;
     instructions: string | null; clabe: string | null; paymentRevision: string; requirements: ReceiptRequirements };
 };
@@ -71,7 +71,8 @@ const auditActions: Record<string, string> = {
   settings_delegation: "Recepción de delegaciones", settings_faculty: "Recepción de faculty",
   settings_payment: "Datos bancarios e instrucciones", settings_ages: "Edades de inscripción",
   settings_preferences: "Límites de preferencias", settings_roster: "Mínimos de integrantes",
-  settings_receipts: "Requisitos de comprobantes", settings_documents: "Enlaces y versiones de documentos",
+  settings_receipts: "Requisitos de comprobantes", settings_documents: "Documentos de Delegaciones",
+  settings_faculty_documents: "Documentos de Faculty",
   faculty_codes: "Consulta de códigos colectivos",
   faculty_copy: "Consulta individual de código",
   faculty_resend: "Reenvío de códigos del grupo",
@@ -177,7 +178,8 @@ export function configRows({ delegations: d, faculty: f, public_name, modalities
     { id: "preferences", title: "Preferencias", section: "Requisitos", value: d.max_committee_preferences + " comités · " + d.max_delegation_preferences + " por comité" },
     { id: "roster", title: "Integrantes mínimos", section: "Requisitos", value: f.min_roster_size + " iniciales · " + f.min_expansion_size + " por ampliación" },
     { id: "receipts", title: "Tamaño y formatos", section: "Comprobantes", value: f.requirements.maxReceiptBytes / 1_000_000 + " MB" },
-    { id: "documents", title: "Reglamento y privacidad", section: "Documentos", value: "Enlaces y versiones" },
+    { id: "documents", title: "Reglamento de Delegaciones", section: "Documentos", value: d.rules_url ? "Publicado" : "Sin enlace" },
+    { id: "faculty_documents", title: "Reglamento de Faculty", section: "Documentos", value: f.rules_url ? "Publicado" : "Sin enlace" },
   ];
 }
 

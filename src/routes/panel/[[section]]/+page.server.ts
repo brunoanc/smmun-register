@@ -18,7 +18,7 @@ async function facultySettings(supabase: SupabaseClient) {
   const { data } = await Promise.resolve(supabase.rpc("staging_panel_snapshot", { view_name: "configuracion" }))
     .catch(() => ({ data: null }));
   const faculty = (data as Config | null)?.faculty;
-  return faculty ? { ...faculty, privacy_url: publicDocument(faculty.privacy_url) } : null;
+  return faculty ? { ...faculty, rules_url: publicDocument(faculty.rules_url), privacy_url: publicDocument(faculty.privacy_url) } : null;
 }
 
 export const load: PageServerLoad = async (event) => {
@@ -80,6 +80,7 @@ export const load: PageServerLoad = async (event) => {
         config.links = {
           privacy_url: publicDocument(config.delegations.privacy_url),
           rules_url: publicDocument(config.delegations.rules_url),
+          faculty_rules_url: publicDocument(config.faculty.rules_url),
           faculty_privacy_url: publicDocument(config.faculty.privacy_url),
         };
       }
@@ -132,8 +133,8 @@ export const actions: Actions = {
         delete input.receipt_mb;
         input.receipt_extensions = extensions;
       }
-      if (setting === "documents") {
-        for (const key of ["rules_url", "privacy_url", "faculty_privacy_url"]) {
+      if (setting === "documents" || setting === "faculty_documents") {
+        for (const key of ["rules_url", "privacy_url"]) {
           const path = input[key];
           if (typeof path === "string" && path && (!path.startsWith("https://") || !publicDocument(path))) {
             return fail(400, { message: "Revisa los enlaces. Usa enlaces HTTPS completos." });
