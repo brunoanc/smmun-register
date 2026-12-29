@@ -38,11 +38,11 @@
         </select>
       </label>
       {#if setting === "faculty" && !f.consentReady}
-        <p role="alert">Configura la versión del consentimiento en «Reglamento y privacidad» para habilitar las altas de Faculty.
+        <p role="alert">Configura la versión del consentimiento en «Reglamento de Delegaciones» para habilitar las altas de Faculty.
           {#if f.is_open}La recepción pública se abrirá al configurarla, salvo que guardes otro estado antes.{/if}
         </p>
       {:else if missingVersions}
-        <p role="alert">Configura la versión del consentimiento en «Reglamento y privacidad» para habilitar las altas públicas y manuales.</p>
+        <p role="alert">Configura la versión del consentimiento en «Reglamento de Delegaciones» para habilitar las altas públicas y manuales.</p>
       {:else}
         <p>Próximamente mantiene la recepción cerrada hasta que la abras. Las altas manuales siguen disponibles.</p>
       {/if}
@@ -100,25 +100,26 @@
           {/each}
         </div>
       </fieldset>
-    {:else if setting === "documents"}
-      <p>Los enlaces son opcionales. Usa https:// para documentos externos. Si dejas un aviso vacío, se usará el aviso de privacidad del sitio.</p>
-      <label>Enlace del reglamento (opcional)<input name="rules_url" type="url" value={d.rules_url ?? ""} /></label>
-      {#if config.links.rules_url}<a href={config.links.rules_url} target="_blank" rel="noreferrer">Abrir reglamento actual ↗</a>{/if}
-      <label>Versión del reglamento<input name="rules_version" value={!d.rules_url && d.rules_version.startsWith("no-rules:") ? "" : d.rules_version} maxlength="1000" /></label>
-      <p>Si aún no hay reglamento, deja el enlace y la versión vacíos. Si cambia el enlace o el contenido del reglamento, usa una versión que no hayas publicado antes en esta edición.</p>
-      {#each ([
-        ["privacy_url", "Aviso de privacidad de delegaciones", d.privacy_url],
-        ["faculty_privacy_url", "Aviso de privacidad de Faculty", f.privacy_url],
-      ] as const) as [key, label, path] (key)}
-        <label>{label}<input type="url" name={key} value={path === "/privacidad/" ? "" : path ?? ""} placeholder="Aviso del sitio" /></label>
-        {#if config.links[key]}<a href={config.links[key]} target="_blank" rel="noreferrer">Abrir documento actual ↗</a>{/if}
-      {/each}
-      <label>Versión del aviso de delegaciones<input name="privacy_version" maxlength="1000" value={d.privacy_version ?? ""} /></label>
-      {#if opensFaculty}
-        <p role="alert">Al guardar la versión del consentimiento se abrirá la recepción pública de Faculty. Para mantenerla cerrada, cambia primero el estado de Faculty a «Cerrado» o «Próximamente».</p>
+    {:else if setting === "documents" || setting === "faculty_documents"}
+      {@const faculty = setting === "faculty_documents"}
+      {@const docs = faculty ? f : d}
+      {@const rulesLink = faculty ? config.links.faculty_rules_url : config.links.rules_url}
+      {@const noticeLink = faculty ? config.links.faculty_privacy_url : config.links.privacy_url}
+      <p>Si aún no hay reglamento, deja ambos campos vacíos. Al publicar o reemplazar el documento, usa un enlace HTTPS y una versión nueva.</p>
+      <label>Enlace del reglamento (opcional)<input name="rules_url" type="url" value={docs.rules_url ?? ""} /></label>
+      {#if rulesLink}<a href={rulesLink} target="_blank" rel="noreferrer">Abrir reglamento actual ↗</a>{/if}
+      <label>Versión del reglamento<input name="rules_version" value={docs.rules_url ? docs.rules_version ?? "" : ""} maxlength="1000" /></label>
+      <label>Aviso de privacidad (opcional)<input type="url" name="privacy_url" value={docs.privacy_url === "/privacidad/" ? "" : docs.privacy_url ?? ""} placeholder="Aviso del sitio" /></label>
+      {#if noticeLink}<a href={noticeLink} target="_blank" rel="noreferrer">Abrir aviso actual ↗</a>{/if}
+      <label>Versión del aviso<input name="privacy_version" maxlength="1000" value={docs.privacy_version ?? ""} /></label>
+      <p>Sin enlace se usa el aviso del sitio. Si el contenido cambia en la misma URL, actualiza la versión del aviso. Solo {faculty ? "Faculty" : "Delegaciones"} deberá confirmar de nuevo.</p>
+      {#if !faculty}
+        {#if opensFaculty}
+          <p role="alert">Al guardar la versión del consentimiento se abrirá Faculty. Para mantenerla cerrada, cambia primero la recepción a «Cerrado».</p>
+        {/if}
+        <label>Versión del consentimiento general<input name="consent_version" value={d.consent_version} maxlength="1000" required={d.is_open || f.is_open} /></label>
+        <p>Esta versión es compartida. Cámbiala solo si ambos formularios deben pedir una nueva confirmación.</p>
       {/if}
-      <label>Versión del consentimiento<input name="consent_version" value={d.consent_version} maxlength="1000" required={d.is_open || f.is_open} /></label>
-      <p>Si reemplazas un aviso sin cambiar su enlace, actualiza esta versión. Tanto delegaciones como Faculty deberán volver a confirmar el consentimiento en los formularios abiertos.</p>
     {/if}
   </fieldset>
   {#if editable}<button class="primary" disabled={busy}>Guardar cambios</button>{/if}
