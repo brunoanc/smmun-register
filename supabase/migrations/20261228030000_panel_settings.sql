@@ -55,10 +55,12 @@ alter table delegation.editions
 create function delegation.check_document_paths() returns trigger
 language plpgsql set search_path='' as $$
 begin
-    if new.privacy_url='/' and (tg_op='INSERT' or old.privacy_url is distinct from '/') then
+    -- Cleaning up a legacy rules link must not assign a notice to a closed edition.
+    if tg_op='UPDATE' and not new.is_open and new.privacy_url is not distinct from old.privacy_url then
+        null;
+    elsif new.privacy_url='/' and (tg_op='INSERT' or old.privacy_url is distinct from '/') then
         raise check_violation using message='Invalid privacy_url: /';
-    end if;
-    if tg_table_schema='delegation' and delegation.js_trim(new.privacy_url) !~* '^[a-z][a-z0-9+.-]*:' then
+    elsif tg_table_schema='delegation' and delegation.js_trim(new.privacy_url) !~* '^[a-z][a-z0-9+.-]*:' then
         new.privacy_url := delegation.document_url(new.privacy_url,'/privacidad/');
     elsif new.privacy_url <> delegation.document_url(new.privacy_url,'') then
         raise check_violation using message='Invalid privacy_url';

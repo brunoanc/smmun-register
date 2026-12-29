@@ -3,12 +3,15 @@ begin;
 alter table delegation.editions disable trigger check_document_paths;
 insert into delegation.editions(edition,starts_on,payment_instructions,privacy_url,rules_version,rules_url)
 values ('legacy-notice','2027-05-15','Pago',U&'\00A0/aviso-especial/\FEFF','v1',''),
+       ('closed-empty','2027-05-15','Pago','','v1',''),
        ('embedded-space','2027-05-15','Pago',U&'/aviso\FEFFlegal/','v1',null);
 alter table delegation.editions enable trigger check_document_paths;
 update delegation.editions set privacy_url=delegation.document_url(privacy_url,'/privacidad/'), rules_url=null
 where edition in ('legacy-notice','embedded-space');
+update delegation.editions set rules_url=null where edition='closed-empty';
 do $test$
 begin
+    assert (select privacy_url='' and not is_open from delegation.editions where edition='closed-empty');
     assert not exists(select from delegation.retired_rules_versions where edition='legacy-notice');
     assert (select privacy_url='/aviso-especial/' from delegation.editions where edition='legacy-notice');
     assert (select privacy_url='/privacidad/' from delegation.editions where edition='embedded-space');
