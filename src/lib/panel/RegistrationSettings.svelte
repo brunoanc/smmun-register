@@ -32,7 +32,7 @@
       {@const missingVersions = !f.consentReady || (setting === "delegation" && !d.rules_version.trim())}
       <label>Recepción pública
         <select name="state" value={periodState(setting === "faculty" ? f : d)}>
-          {#each Object.entries(periodLabels) as [key, label]}
+          {#each Object.entries(periodLabels) as [key, label] (key)}
             <option value={key} disabled={missingVersions && key === "open"}>{label}</option>
           {/each}
         </select>
@@ -48,7 +48,7 @@
       {/if}
     {:else if setting === "modalities"}
       <p>Las restricciones también se aplican a las altas manuales. Elige «Según el cupo» para quitar una restricción.</p>
-      {#each Object.entries(modalities) as [key, label]}
+      {#each Object.entries(modalities) as [key, label] (key)}
         <label>{label}
           <select name={key} value={config.modalities?.[key] ?? "auto"}>
             <option value="auto">Según el cupo</option>
@@ -62,6 +62,7 @@
       <label>CLABE para ambos registros (opcional)
         <input name="clabe" inputmode="numeric" pattern={"[0-9]{18}"} maxlength="18" placeholder="18 dígitos" value={f.clabe ?? ""} />
       </label>
+      <label>Correo de Finanzas<input name="finance_email" type="email" value={d.finance_email ?? ""} required /></label>
       <label>Instrucciones de pago independiente
         <textarea name="payment_instructions" rows="4" value={d.payment_instructions} required></textarea>
       </label>
@@ -93,25 +94,28 @@
       <fieldset>
         <legend>Formatos permitidos</legend>
         <div class="formats">
-          {#each ["pdf", "jpg", "jpeg", "png", "webp"] as ext}
+          {#each ["pdf", "jpg", "jpeg", "png", "webp"] as ext (ext)}
             <label class="check"><input name="receipt_extensions" type="checkbox" value={ext}
               checked={f.requirements.receiptExtensions.includes(ext)} /> {ext.toUpperCase()}</label>
           {/each}
         </div>
       </fieldset>
     {:else if setting === "documents"}
-      <p>Usa una URL completa o una ruta del sitio institucional que empiece con /.</p>
-      <label>Enlace del reglamento<input name="rules_url" value={d.rules_url ?? ""} /></label>
+      <p>Usa enlaces completos que empiecen con https://.</p>
+      <label>Enlace del reglamento<input name="rules_url" type="url" required value={d.rules_url ?? ""} /></label>
       {#if config.links.rules_url}<a href={config.links.rules_url} target="_blank" rel="noreferrer">Abrir reglamento actual ↗</a>{/if}
       <label>Versión del reglamento<input name="rules_version" value={d.rules_version} maxlength="1000" required /></label>
       <p>Si cambia el enlace o el contenido del reglamento, usa una versión que no hayas publicado antes en esta edición.</p>
       {#each ([
         ["privacy_url", "Aviso de privacidad de delegaciones", d.privacy_url],
         ["faculty_privacy_url", "Aviso de privacidad de Faculty", f.privacy_url],
-      ] as const) as [key, label, path]}
-        <label>{label}<input name={key} value={path ?? ""} required={key === "privacy_url" || (key === "faculty_privacy_url" && f.is_open)} /></label>
+      ] as const) as [key, label, path] (key)}
+        <label>{label}<input type="url" name={key} value={path ?? ""} required={key === "privacy_url" || (key === "faculty_privacy_url" && f.is_open)} /></label>
         {#if config.links[key]}<a href={config.links[key]} target="_blank" rel="noreferrer">Abrir documento actual ↗</a>{/if}
       {/each}
+      <label>Versión del aviso de delegaciones<input name="privacy_version" maxlength="1000" value={d.privacy_version ?? ""} required /></label>
+      <label>Consentimiento médico<textarea name="medical_consent" rows="4" value={d.medical_consent ?? ""} required></textarea></label>
+      <label>Consentimiento de madres, padres o tutores<textarea name="guardian_consent" rows="4" value={d.guardian_consent ?? ""} required></textarea></label>
       {#if opensFaculty}
         <p role="alert">Al guardar la versión del consentimiento se abrirá la recepción pública de Faculty. Para mantenerla cerrada, cambia primero el estado de Faculty a «Cerrado» o «Próximamente».</p>
       {/if}

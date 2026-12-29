@@ -178,7 +178,7 @@ rollback;
 -- A separate edition and accounts without legacy flags.
 begin;
 insert into delegation.editions values ('our-spark-2027',false,'2027-05-14',10000,20000,
-    'Pago','finance@example.test','https://example.test','v1','https://example.test','v1','v1','Aviso','Consentimiento');
+    'Pago','finance@example.test','https://example.test','https://example.test','v1','v1','v1','Aviso','Consentimiento');
 insert into faculty.editions values ('our-spark-2027',false,10000,'Pago','https://example.test','v1');
 do $roles$
 declare

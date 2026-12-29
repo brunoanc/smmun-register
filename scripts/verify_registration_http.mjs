@@ -670,7 +670,7 @@ try {
         assert revision <> public.staging_registration_settings()->>'revision';
       end $$;`);
   }
-  const paymentInput = { clabe: "", payment_instructions: "Nuevas instrucciones", instructions: "Grupo" };
+  const paymentInput = { finance_email: "finance@example.test", clabe: "", payment_instructions: "Nuevas instrucciones", instructions: "Grupo" };
   const automatic = { independent1: "auto", independent2: "auto", official1: "auto", official2: "auto" };
   await checkStaleSave(`update delegation.registration_settings set clabe='012345678901234567' where edition='${edition}'`,
     "payment", paymentInput);

@@ -135,8 +135,8 @@ export const actions: Actions = {
       if (setting === "documents") {
         for (const key of ["rules_url", "privacy_url", "faculty_privacy_url"]) {
           const path = input[key];
-          if (typeof path === "string" && path && !publicDocument(path)) {
-            return fail(400, { message: "Revisa los enlaces. Usa una URL válida o una ruta que empiece con /." });
+          if (typeof path === "string" && path && (!path.startsWith("https://") || !publicDocument(path))) {
+            return fail(400, { message: "Revisa los enlaces. Usa enlaces HTTPS completos." });
           }
         }
       }
@@ -145,6 +145,9 @@ export const actions: Actions = {
       }
       const { error: dbError } = await supabase.rpc("staging_save_settings", { setting, input, expected });
       if (dbError?.message === "stale_settings") return fail(409, { message: staleSettings });
+      if (dbError?.message === "incomplete_delegation_settings" || dbError?.message.includes("production_open_requires_complete_settings")) {
+        return fail(400, { message: "Revisa las tarifas, instrucciones, correo de Finanzas, documentos HTTPS, versiones y consentimientos antes de abrir delegaciones." });
+      }
       if (dbError?.message === "rules_version_required") {
         return fail(400, { message: "Para cambiar el enlace del reglamento, escribe una nueva versión y guarda ambos cambios juntos." });
       }

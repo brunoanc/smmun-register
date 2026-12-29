@@ -10,6 +10,7 @@
   type Status = {
     startsOn: string; amount: number | null; open: true; state: "open" | "waitlist"; paymentRequired: boolean;
     rulesVersion: string; paymentRevision: string; consentVersion: string;
+    medicalConsent?: string | null; guardianConsent?: string | null;
     privacyUrl: string | null; rulesUrl: string | null;
     edition: string; clabe: string | null; instructions: string;
     requirements: ReceiptRequirements & {
@@ -184,6 +185,8 @@
     {/if}
     {#if status?.open}
     <h3>4. Revisión y consentimiento</h3>
+    {#if status.medicalConsent}<p>{status.medicalConsent}</p>{/if}
+    {#if status.guardianConsent}<p>{status.guardianConsent}</p>{/if}
     {#if status.rulesUrl}<a href={status.rulesUrl} target="_blank" rel="noreferrer">Consultar reglamento ({status.rulesVersion}) ↗</a>{/if}
     {#if status.privacyUrl}
       <a href={status.privacyUrl} target="_blank" rel="noreferrer">Consultar aviso de privacidad ↗</a>

@@ -113,6 +113,29 @@ begin
     assert exists(select from faculty.editions where is_open and privacy_url='/');
     assert public.staging_panel_snapshot('resumen_presentacion')->'periods' @>
         '[{"name":"Faculty","open":true,"consentReady":true}]';
+    -- Reproduce the additional production constraint inside this rolled-back fixture.
+    alter table delegation.editions add constraint production_open_requires_complete_settings check (
+        not is_open or (individual_amount is not null and pair_amount is not null
+        and btrim(payment_instructions)<>'' and finance_email like '%@%.%'
+        and rules_url like 'https://_%' and privacy_url like 'https://_%'
+        and btrim(rules_version)<>'' and btrim(privacy_version)<>'' and btrim(consent_version)<>''
+        and btrim(medical_consent)<>'' and btrim(guardian_consent)<>''));
+    assert not has_function_privilege('delegation_intake',
+        'delegation.submit(text,uuid,text,text,jsonb,text[],boolean)','execute');
+    snapshot := delegation.staging_manual_status(actor,1,false);
+    assert delegation.staging_manual_submit(actor,gen_random_uuid(),'manual-closed',null,
+        snapshot || '{"participants":[{"birthDate":"2012-05-10","email":"test@example.invalid"}],
+            "preferences":[],"waitlisted":true,"consent":true}', '{}') ? 'folio';
+    assert not (select is_open from delegation.editions where edition='settings-test');
+    begin
+        perform public.staging_save_settings('delegation','{"state":"open"}',public.staging_registration_settings()->>'revision');
+        assert false, 'Se abrió con documentos y datos incompletos';
+    exception when raise_exception then assert sqlerrm='incomplete_delegation_settings'; end;
+    perform public.staging_save_settings('payment','{"finance_email":"finance@example.test","clabe":"","instructions":"Grupo","payment_instructions":"Pago"}',
+        public.staging_registration_settings()->>'revision');
+    perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/inicial","rules_version":"v1b",
+        "privacy_url":"https://example.test/inicial","faculty_privacy_url":"https://example.test/faculty/","consent_version":"v1"}',
+        public.staging_registration_settings()->>'revision');
     perform public.staging_save_settings('delegation','{"state":"open"}',public.staging_registration_settings()->>'revision');
     assert public.staging_panel_snapshot('auditoria') @> '[
         {"operation":"settings_faculty","detail":{"state":"upcoming"}},
@@ -132,13 +155,13 @@ begin
     for row in select * from (values
         ('edition','{"public_name":"Modelo 2028","starts_on":"2028-02-05"}'),
         ('modalities','{"independent1":"waitlist","independent2":"upcoming","official1":"closed","official2":"auto"}'),
-        ('payment','{"clabe":"012345678901234567","instructions":"Grupo","payment_instructions":"Individual"}'),
+        ('payment','{"finance_email":"finance@example.test","clabe":"012345678901234567","instructions":"Grupo","payment_instructions":"Individual"}'),
         ('receipts','{"max_receipt_bytes":"1250000","receipt_extensions":["jpg","jpeg"]}'),
         ('ages','{"min_age":"12","max_age":"18"}'),
         ('preferences','{"max_committee_preferences":"5","max_delegation_preferences":"12"}'),
         ('roster','{"min_roster_size":"5","min_expansion_size":"2"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}')
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}')
     ) as edits(setting,input) loop
         perform public.staging_save_settings(row.setting,row.input::jsonb,public.staging_registration_settings()->>'revision');
     end loop;
@@ -150,42 +173,42 @@ begin
     assert config->'modalities'='{"independent1":"waitlist","independent2":"upcoming","official1":"closed"}'::jsonb;
     assert config#>>'{faculty,paymentRevision}'=faculty.status('settings-test')->>'paymentRevision';
     assert faculty.status('settings-test') @> '{"edition":"SMMUN 2027","displayName":"Modelo 2028","clabe":"012345678901234567","instructions":"Grupo",
-        "privacyUrl":"/faculty/","requirements":{"minRosterSize":5,"minExpansionSize":2,"maxReceiptBytes":1250000,"receiptExtensions":["jpg","jpeg"]}}';
+        "privacyUrl":"https://example.test/faculty/","requirements":{"minRosterSize":5,"minExpansionSize":2,"maxReceiptBytes":1250000,"receiptExtensions":["jpg","jpeg"]}}';
     assert delegation.status('settings-test',1,true)->>'state'='closed';
     assert delegation.status('settings-test',2,false)->>'state'='upcoming';
     snapshot := delegation.status('settings-test',1,false);
     assert snapshot @> '{"state":"waitlist","edition":"SMMUN 2027","displayName":"Modelo 2028","startsOn":"2028-02-05","instructions":"Individual",
-        "rulesUrl":"/reglamento/","privacyUrl":"/aviso/","rulesVersion":"v2",
+        "rulesUrl":"https://example.test/reglamento/","privacyUrl":"https://example.test/aviso/","rulesVersion":"v2",
         "requirements":{"minAge":12,"maxAge":18,"maxCommitteePreferences":5,"maxDelegationPreferences":12,"maxReceiptBytes":1250000}}';
 
     for row in select * from (values
         ('faculty','{"state":"waitlist"}'),
         ('ages','{"min_age":"19","max_age":"18"}'),
         ('preferences','{"max_committee_preferences":"0","max_delegation_preferences":"3"}'),
-        ('payment','{"clabe":"123","instructions":"otro","payment_instructions":"otro"}'),
+        ('payment','{"finance_email":"finance@example.test","clabe":"123","instructions":"otro","payment_instructions":"otro"}'),
         ('receipts','{"max_receipt_bytes":"15","receipt_extensions":["pdf"]}'),
         ('receipts','{"max_receipt_bytes":"1000","receipt_extensions":[]}'),
-        ('documents','{"rules_url":"//example.test","rules_version":"v3","consent_version":"v3",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"https://example.org:bad/notice","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"https://docs.0xＦＦ/aviso","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"https://abcא.example.org/aviso","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"/aviso/","faculty_privacy_url":"https://example.org:65536/notice"}'),
-        ('documents','{"rules_url":"/","rules_version":"v3","consent_version":"v3",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"/","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"v3",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v3","consent_version":" ",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/reglamento/","rules_version":"v2","consent_version":"\ufeff",
-            "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}'),
-        ('documents','{"rules_url":"/nuevo/","privacy_url":"/aviso/","faculty_privacy_url":"/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"//example.test","rules_version":"v3","consent_version":"v3",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://example.org:bad/notice","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://docs.0xＦＦ/aviso","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://abcא.example.org/aviso","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.org:65536/notice"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"/","rules_version":"v3","consent_version":"v3",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"/","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"v3",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v3","consent_version":" ",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/reglamento/","rules_version":"v2","consent_version":"\ufeff",
+            "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}'),
+        ('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/"}'),
         ('versions','{"rules_version":"v3","consent_version":"v3"}'),
         ('roster','{"min_roster_size":"2"}'),
         ('modalities','{"independent1":"auto","independent2":"open","official1":"closed","official2":"auto"}')
@@ -196,51 +219,52 @@ begin
         exception when invalid_parameter_value or check_violation then null; end;
     end loop;
     begin
-        perform public.staging_save_settings('documents','{"rules_url":"/nuevo/","rules_version":"v2",
-            "privacy_url":"/otro/","faculty_privacy_url":"/otro/","consent_version":"v4"}',config->>'revision');
+        perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","rules_version":"v2",
+            "privacy_url":"https://example.test/otro/","faculty_privacy_url":"https://example.test/otro/","consent_version":"v4"}',config->>'revision');
         raise exception 'Se publicó el reglamento sin cambiar la versión';
     exception when raise_exception then assert sqlerrm='rules_version_required'; end;
     assert config=public.staging_registration_settings();
 
-    perform public.staging_save_settings('documents','{"rules_url":"/nuevo/","rules_version":"v3",
-        "privacy_url":"/aviso/","faculty_privacy_url":"/faculty/","consent_version":"v3"}',config->>'revision');
+    perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","rules_version":"v3",
+        "privacy_url":"https://example.test/aviso/","faculty_privacy_url":"https://example.test/faculty/","consent_version":"v3"}',config->>'revision');
     config := public.staging_registration_settings();
     -- Both the initial version and a version published without any submissions are retired.
     foreach revision in array array['v1','v2'] loop
         begin
             perform public.staging_save_settings('documents',jsonb_build_object(
-                'rules_url','/tercero/','rules_version',revision,'consent_version','v3',
-                'privacy_url','/otro/','faculty_privacy_url','/otro/'),config->>'revision');
+                'privacy_version','p1','medical_consent','Salud','guardian_consent','Tutor',
+                'rules_url','https://example.test/tercero/','rules_version',revision,'consent_version','v3',
+                'privacy_url','https://example.test/otro/','faculty_privacy_url','https://example.test/otro/'),config->>'revision');
             raise exception 'Se reutilizó una versión del reglamento';
         exception when raise_exception then assert sqlerrm='rules_version_reused'; end;
     end loop;
     assert config=public.staging_registration_settings();
-    assert delegation.status('settings-test',1,false) @> '{"rulesUrl":"/nuevo/","rulesVersion":"v3"}';
+    assert delegation.status('settings-test',1,false) @> '{"rulesUrl":"https://example.test/nuevo/","rulesVersion":"v3"}';
     assert delegation.submit('settings-test',gen_random_uuid(),'old rules',null,
         snapshot || '{"participants":[{}],"waitlisted":true,"consent":true}', '{}')->>'error'='review_changed';
     snapshot := delegation.status('settings-test',1,false);
     assert delegation.submit('settings-test',accepted_key,'accepted notice',null,
         (snapshot - 'privacyUrl') || '{"participants":[{"birthDate":"2012-05-10","email":"test@example.invalid"}],
             "preferences":[],"waitlisted":true,"consent":true}', '{}') ? 'folio';
-    perform public.staging_save_settings('documents','{"rules_url":"/nuevo/","rules_version":"v3",
-        "privacy_url":"/nuevo-aviso/","faculty_privacy_url":"/faculty/","consent_version":"v3"}',config->>'revision');
+    perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","rules_version":"v3",
+        "privacy_url":"https://example.test/nuevo-aviso/","faculty_privacy_url":"https://example.test/faculty/","consent_version":"v3"}',config->>'revision');
     assert exists(select from delegation.submissions where idempotency_key=accepted_key
-        and privacy_url='/aviso/' and consent_version='v3' and payload->>'consentVersion'=snapshot->>'consentVersion');
+        and privacy_url='https://example.test/aviso/' and consent_version='v3' and payload->>'consentVersion'=snapshot->>'consentVersion');
     assert delegation.submit('settings-test',gen_random_uuid(),'old notice',null,
         snapshot || '{"participants":[{}],"waitlisted":true,"consent":true}', '{}')->>'error'='review_changed';
     assert config#>>'{faculty,paymentRevision}'=faculty.status('settings-test')->>'paymentRevision';
 
     config := public.staging_registration_settings();
     snapshot := delegation.status('settings-test',1,false);
-    perform public.staging_save_settings('documents','{"rules_url":"/nuevo/","rules_version":"v3",
-        "privacy_url":"/nuevo-aviso/","faculty_privacy_url":"/nuevo-faculty/","consent_version":"v3"}',config->>'revision');
+    perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","rules_version":"v3",
+        "privacy_url":"https://example.test/nuevo-aviso/","faculty_privacy_url":"https://example.test/nuevo-faculty/","consent_version":"v3"}',config->>'revision');
     assert snapshot=delegation.status('settings-test',1,false);
     assert config#>>'{faculty,paymentRevision}' <> faculty.status('settings-test')->>'paymentRevision';
     assert public.staging_registration_settings()#>>'{faculty,paymentRevision}'=faculty.status('settings-test')->>'paymentRevision';
 
     config := public.staging_registration_settings();
-    perform public.staging_save_settings('documents','{"rules_url":"/nuevo/","rules_version":"v3",
-        "privacy_url":"/nuevo-aviso/","faculty_privacy_url":"/nuevo-faculty/","consent_version":"v4"}',config->>'revision');
+    perform public.staging_save_settings('documents','{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","rules_version":"v3",
+        "privacy_url":"https://example.test/nuevo-aviso/","faculty_privacy_url":"https://example.test/nuevo-faculty/","consent_version":"v4"}',config->>'revision');
     assert snapshot->>'consentVersion' <> delegation.status('settings-test',1,false)->>'consentVersion';
     assert config#>>'{faculty,paymentRevision}' <> faculty.status('settings-test')->>'paymentRevision';
     assert public.staging_registration_settings()#>>'{faculty,paymentRevision}'=faculty.status('settings-test')->>'paymentRevision';
@@ -248,7 +272,7 @@ begin
     perform public.staging_save_settings('modalities',
         '{"independent1":"auto","independent2":"auto","official1":"auto","official2":"auto"}',config->>'revision');
     assert not exists(select from delegation.modality_limits where edition='settings-test');
-    assert exists(select from delegation.panel_audit where subject='settings-test' and operation='settings_payment' and detail='{}');
+    assert exists(select from delegation.panel_audit where subject='settings-test' and operation='settings_payment' and detail->'fields' ? 'finance_email' and not detail ? 'finance_email');
 
     revision := public.staging_registration_settings()->>'revision';
     perform public.staging_panel_action('tariffs','',jsonb_build_object(
@@ -266,8 +290,14 @@ begin
     assert not exists(select from delegation.panel_audit where operation='tariffs' and detail ? 'expected');
 
     -- One supplementary character takes two of the intake API's 1000 UTF-16 units.
-    documents := '{"rules_url":"/nuevo/","privacy_url":"/nuevo-aviso/","faculty_privacy_url":"/nuevo-faculty/",
+    documents := '{"privacy_version":"p1","medical_consent":"Salud","guardian_consent":"Tutor","rules_url":"https://example.test/nuevo/","privacy_url":"https://example.test/nuevo-aviso/","faculty_privacy_url":"https://example.test/nuevo-faculty/",
         "rules_version":"v3","consent_version":"v4"}';
+    foreach version_field in array array['medical_consent','guardian_consent','privacy_version'] loop
+        snapshot := delegation.status('settings-test',1,false);
+        documents := documents || jsonb_build_object(version_field,'Actualizado');
+        perform public.staging_save_settings('documents',documents,public.staging_registration_settings()->>'revision');
+        assert snapshot->>'consentVersion' <> delegation.status('settings-test',1,false)->>'consentVersion';
+    end loop;
     revision := public.staging_registration_settings()->>'revision';
     foreach version_field in array array['rules_version','consent_version'] loop
         begin

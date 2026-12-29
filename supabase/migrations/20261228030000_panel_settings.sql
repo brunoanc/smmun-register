@@ -121,8 +121,11 @@ begin
 end $$;
 revoke all on function delegation.revise_notice() from public,anon,authenticated,service_role;
 
-create trigger revise_notice before update of privacy_url,consent_version on delegation.editions
-    for each row when (old.privacy_url is distinct from new.privacy_url or old.consent_version <> new.consent_version)
+create trigger revise_notice before update of privacy_url,consent_version,privacy_version,medical_consent,guardian_consent on delegation.editions
+    for each row when (old.privacy_url is distinct from new.privacy_url or old.consent_version <> new.consent_version
+        or old.privacy_version is distinct from new.privacy_version
+        or old.medical_consent is distinct from new.medical_consent
+        or old.guardian_consent is distinct from new.guardian_consent)
     execute function delegation.revise_notice();
 create trigger revise_notice before update of privacy_url on faculty.editions
     for each row when (old.privacy_url is distinct from new.privacy_url)
@@ -182,7 +185,7 @@ declare
     consent_ready constant text := $sql$exists (
         select from delegation.editions where edition=target and delegation.js_trim(consent_version) <> ''
     )$sql$;
-    -- Manual intake temporarily opens the edition and must satisfy open_versions.
+    -- Manual intake requires current versions even when public reception is closed.
     manual_edition constant text := $sql$from delegation.editions where edition=delegation.panel_edition()
         and delegation.js_trim(rules_version) <> '' and delegation.js_trim(consent_version) <> ''$sql$;
 begin
@@ -205,17 +208,14 @@ begin
     elsif operation is distinct from 'waitlist_note' then$sql$),
         ('delegation.snapshot(text,integer)'::regprocedure,
             $sql$'consentVersion',e.consent_version$sql$,
-            $sql$'consentVersion',coalesce(e.notice_revision::text,e.consent_version)$sql$),
+            $sql$'consentVersion',coalesce(e.notice_revision::text,e.consent_version),
+            'medicalConsent',e.medical_consent,'guardianConsent',e.guardian_consent,'privacyVersion',e.privacy_version$sql$),
         ('delegation.staging_manual_status(uuid,integer,boolean)'::regprocedure,
             'return delegation.modality_status(',
             'if not exists (select ' || manual_edition || $sql$) then
         return '{"open":false,"state":"closed","versionsReady":false}';
     end if;
     return delegation.modality_status($sql$),
-        ('delegation.staging_manual_submit(uuid,uuid,text,text,jsonb,text[])'::regprocedure,
-            'select is_open into strict was_open from delegation.editions where edition=delegation.panel_edition() for update;',
-            'select is_open into was_open ' || manual_edition || $sql$ for update;
-    if not found then return '{"error":"closed"}'; end if;$sql$),
         ('faculty.status(text)'::regprocedure,
             'when f.is_open then', 'when f.is_open and ' || consent_ready || ' then'),
         ('faculty.register(text,uuid,text,text,jsonb,uuid)'::regprocedure,
@@ -238,11 +238,53 @@ begin
             'delegation.payment_revision(delegation.settings(target),settings.instructions)',
             'faculty.review_revision(delegation.settings(target),settings)')
     ) as edits(routine,source,replacement) loop
-        definition := pg_get_functiondef(edit.routine);
+        definition := replace(pg_get_functiondef(edit.routine), E'\r\n', E'\n');
+        edit.source := replace(edit.source, E'\r\n', E'\n');
         if strpos(definition,edit.source)=0 then raise exception 'Unexpected definition of %',edit.routine; end if;
         execute replace(definition,edit.source,edit.replacement);
     end loop;
 end $migration$;
+
+-- Keep one validation path. Only the authorized manual wrapper may skip public reception.
+do $migration$
+declare
+    body text := pg_get_functiondef('delegation.submit(text,uuid,text,text,jsonb,text[])'::regprocedure);
+    source text := 'snapshot := delegation.status(target,people_count,official);';
+begin
+    if strpos(body,source)=0 or strpos(body,'digests text[])')=0 then
+        raise exception 'Unexpected delegation.submit definition';
+    end if;
+    execute replace(replace(body,'digests text[])','digests text[], manual boolean)'),source,
+        'snapshot := case when manual then delegation.modality_status(target,people_count,official)
+            else delegation.status(target,people_count,official) end;');
+end $migration$;
+revoke all on function delegation.submit(text,uuid,text,text,jsonb,text[],boolean)
+    from public,anon,authenticated,service_role,delegation_intake;
+
+create or replace function delegation.submit(target text, request_key uuid, request_fingerprint text,
+    receipt text, data jsonb, digests text[]) returns jsonb
+language sql security definer set search_path='' as $$
+    select delegation.submit(target,request_key,request_fingerprint,receipt,data,digests,false)
+$$;
+
+create or replace function delegation.staging_manual_submit(operator_id uuid, request_key uuid, fingerprint text,
+    receipt text, data jsonb, digests text[]) returns jsonb
+language plpgsql security definer set search_path='' as $$
+declare
+    result jsonb;
+    target text := delegation.panel_edition();
+begin
+    if not delegation.active_staging_operator(operator_id) then raise insufficient_privilege; end if;
+    perform 1 from delegation.editions where edition=target and delegation.js_trim(rules_version)<>''
+        and delegation.js_trim(consent_version)<>'' for update;
+    if not found then return '{"error":"closed"}'; end if;
+    result := delegation.submit(target,request_key,fingerprint,receipt,data,digests,true);
+    if result ? 'folio' and not coalesce((result->>'replay')::boolean,false) then
+        insert into delegation.panel_audit(actor,operation,subject)
+        values (operator_id,'manual_intake',result->>'folio');
+    end if;
+    return result;
+end $$;
 
 -- A participant may still be reviewing any earlier version, even if nobody submitted it.
 create table delegation.retired_rules_versions (
@@ -327,12 +369,13 @@ begin
         when 'delegation' then array['state']
         when 'faculty' then array['state']
         when 'modalities' then modes
-        when 'payment' then array['clabe','payment_instructions','instructions']
+        when 'payment' then array['clabe','payment_instructions','instructions','finance_email']
         when 'ages' then array['min_age','max_age']
         when 'preferences' then array['max_committee_preferences','max_delegation_preferences']
         when 'roster' then array['min_roster_size','min_expansion_size']
         when 'receipts' then array['max_receipt_bytes','receipt_extensions']
-        when 'documents' then array['rules_url','privacy_url','faculty_privacy_url','rules_version','consent_version']
+        when 'documents' then array['rules_url','privacy_url','faculty_privacy_url','rules_version','consent_version',
+            'privacy_version','medical_consent','guardian_consent']
     end;
     if fields is null or jsonb_typeof(input) is distinct from 'object'
         or not (input ?& fields) or input - fields <> '{}'::jsonb then
@@ -346,7 +389,7 @@ begin
             raise invalid_parameter_value;
         end if;
         -- JavaScript counts each supplementary character as two UTF-16 code units.
-        if name in ('rules_version','consent_version')
+        if name in ('rules_version','consent_version','privacy_version')
             and length(value) + regexp_count(value collate "C", U&'[\+010000-\+10FFFF]') > 1000 then
             raise invalid_parameter_value;
         end if;
@@ -369,6 +412,16 @@ begin
         value := input->>'state';
         if value not in ('open','closed','upcoming') then raise invalid_parameter_value; end if;
         if setting='delegation' then
+            if value='open' and not exists (
+                select from delegation.editions where edition=target
+                and individual_amount is not null and pair_amount is not null
+                and delegation.js_trim(payment_instructions)<>'' and finance_email like '%@%.%'
+                and rules_url like 'https://_%' and privacy_url like 'https://_%'
+                and delegation.document_url(rules_url,'')=rules_url and delegation.document_url(privacy_url,'')=privacy_url
+                and delegation.js_trim(rules_version)<>'' and delegation.js_trim(privacy_version)<>''
+                and delegation.js_trim(consent_version)<>'' and delegation.js_trim(medical_consent)<>''
+                and delegation.js_trim(guardian_consent)<>''
+            ) then raise exception 'incomplete_delegation_settings'; end if;
             update delegation.editions set is_open=value='open', upcoming=value='upcoming' where edition=target;
         else
             update faculty.editions set is_open=value='open', upcoming=value='upcoming' where edition=target;
@@ -391,10 +444,14 @@ begin
             on conflict (edition) do update set display_name=excluded.display_name;
         update delegation.editions set starts_on=(input->>'starts_on')::date where edition=target;
     elsif setting='payment' then
+        if input->>'finance_email' !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' then
+            raise invalid_parameter_value;
+        end if;
         insert into delegation.registration_settings(edition,public_name,clabe)
             values (target,target,nullif(input->>'clabe',''))
             on conflict (edition) do update set clabe=excluded.clabe;
-        update delegation.editions set payment_instructions=input->>'payment_instructions' where edition=target;
+        update delegation.editions set finance_email=input->>'finance_email',
+            payment_instructions=input->>'payment_instructions' where edition=target;
         update faculty.editions set instructions=nullif(input->>'instructions','') where edition=target;
     elsif setting='receipts' then
         extensions := array(select jsonb_array_elements_text(input->'receipt_extensions'));
@@ -415,12 +472,13 @@ begin
     elsif setting='documents' then
         foreach name in array array['rules_url','privacy_url','faculty_privacy_url'] loop
             value := input->>name;
-            if value <> delegation.document_url(value,'') then
+            if value <> delegation.document_url(value,'') or (value <> '' and value not like 'https://_%') then
                 raise invalid_parameter_value;
             end if;
         end loop;
         update delegation.editions set privacy_url=input->>'privacy_url', rules_url=nullif(input->>'rules_url',''),
-            rules_version=input->>'rules_version', consent_version=input->>'consent_version'
+            privacy_version=input->>'privacy_version', medical_consent=input->>'medical_consent',
+            guardian_consent=input->>'guardian_consent', rules_version=input->>'rules_version', consent_version=input->>'consent_version'
         where edition=target;
         update faculty.editions set privacy_url=nullif(input->>'faculty_privacy_url','') where edition=target;
     end if;
@@ -428,7 +486,7 @@ begin
     insert into delegation.panel_audit(actor,operation,subject,detail)
     values (actor,'settings_' || setting,target,
         case when setting in ('delegation','faculty') then jsonb_build_object('state',input->>'state')
-            else '{}'::jsonb end);
+            else jsonb_build_object('fields',fields) end);
 end $$;
 
 revoke all on function public.staging_edition_name(), public.staging_registration_settings(), public.staging_save_settings(text,jsonb,text)
