@@ -102,7 +102,7 @@
       </fieldset>
     {:else if setting === "documents"}
       <p>Usa enlaces completos que empiecen con https://.</p>
-      <label>Enlace del reglamento<input name="rules_url" type="url" required value={d.rules_url ?? ""} /></label>
+      <label>Enlace del reglamento (opcional)<input name="rules_url" type="url" value={d.rules_url ?? ""} /></label>
       {#if config.links.rules_url}<a href={config.links.rules_url} target="_blank" rel="noreferrer">Abrir reglamento actual ↗</a>{/if}
       <label>Versión del reglamento<input name="rules_version" value={d.rules_version} maxlength="1000" required /></label>
       <p>Si cambia el enlace o el contenido del reglamento, usa una versión que no hayas publicado antes en esta edición.</p>
@@ -114,8 +114,6 @@
         {#if config.links[key]}<a href={config.links[key]} target="_blank" rel="noreferrer">Abrir documento actual ↗</a>{/if}
       {/each}
       <label>Versión del aviso de delegaciones<input name="privacy_version" maxlength="1000" value={d.privacy_version ?? ""} required /></label>
-      <label>Consentimiento médico<textarea name="medical_consent" rows="4" value={d.medical_consent ?? ""} required></textarea></label>
-      <label>Consentimiento de madres, padres o tutores<textarea name="guardian_consent" rows="4" value={d.guardian_consent ?? ""} required></textarea></label>
       {#if opensFaculty}
         <p role="alert">Al guardar la versión del consentimiento se abrirá la recepción pública de Faculty. Para mantenerla cerrada, cambia primero el estado de Faculty a «Cerrado» o «Próximamente».</p>
       {/if}
