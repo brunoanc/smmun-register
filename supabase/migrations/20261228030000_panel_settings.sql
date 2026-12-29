@@ -211,7 +211,7 @@ begin
         ('delegation.snapshot(text,integer)'::regprocedure,
             $sql$'consentVersion',e.consent_version$sql$,
             $sql$'consentVersion',coalesce(e.notice_revision::text,e.consent_version),
-            'medicalConsent',e.medical_consent,'guardianConsent',e.guardian_consent,'privacyVersion',e.privacy_version$sql$),
+            'medicalConsent',e.medical_consent,'guardianConsent',e.guardian_consent$sql$),
         ('delegation.staging_manual_status(uuid,integer,boolean)'::regprocedure,
             'return delegation.modality_status(',
             'if not exists (select ' || manual_edition || $sql$) then
