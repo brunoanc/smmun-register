@@ -23,7 +23,7 @@
   type Mode = { count: number; official: boolean; status: Status | { open: false; state: "closed" | "upcoming"; versionsReady?: false } | null };
   const modes = $derived(settings as Mode[]);
   const missingVersions = $derived(modes.some(({ status }) => status?.open === false && status.versionsReady === false));
-  const versionsMessage = "Falta la versión del consentimiento o del reglamento. Pide a Administración que la configure en «Reglamento y privacidad» y actualiza los requisitos.";
+  const versionsMessage = "Falta la versión del consentimiento o del reglamento. Pide a Administración que la configure en «Reglamento de Delegaciones» y actualiza los requisitos.";
   function firstOpen() {
     const preferred = modes.findIndex(mode => mode.count === initialCount && mode.status?.open);
     return preferred >= 0 ? preferred : modes.findIndex(mode => mode.status?.open);

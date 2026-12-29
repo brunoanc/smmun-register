@@ -317,5 +317,40 @@ begin
     perform public.staging_save_settings('documents',documents || jsonb_build_object(
         'rules_version',repeat('a',998)||'😀','consent_version',repeat('😀',500)),revision);
     assert delegation.status('settings-test',1,false)->>'rulesVersion'=repeat('a',998)||'😀';
+    -- Faculty and Delegations may publish the same version without affecting one another.
+    snapshot := delegation.status('settings-test',1,false);
+    revision := faculty.status('settings-test')->>'paymentRevision';
+    documents := '{"rules_url":"https://example.test/faculty-rules","rules_version":"v2",
+        "privacy_url":"https://example.test/nuevo-faculty/","privacy_version":"p2"}';
+    perform public.staging_save_settings('faculty_documents',documents,public.staging_registration_settings()->>'revision');
+    assert faculty.status('settings-test') @> '{"rulesUrl":"https://example.test/faculty-rules","rulesVersion":"v2"}';
+    assert revision <> faculty.status('settings-test')->>'paymentRevision';
+    assert snapshot=delegation.status('settings-test',1,false);
+    revision := faculty.status('settings-test')->>'paymentRevision';
+    documents := documents || '{"privacy_version":"p3"}';
+    perform public.staging_save_settings('faculty_documents',documents,public.staging_registration_settings()->>'revision');
+    assert revision <> faculty.status('settings-test')->>'paymentRevision';
+    assert snapshot=delegation.status('settings-test',1,false);
+    begin
+        perform public.staging_save_settings('faculty_documents',documents || '{"rules_url":"https://example.test/b"}',
+            public.staging_registration_settings()->>'revision');
+        assert false;
+    exception when raise_exception then assert sqlerrm='rules_version_required'; end;
+    perform public.staging_save_settings('faculty_documents',documents || '{"rules_url":"","rules_version":""}',
+        public.staging_registration_settings()->>'revision');
+    assert faculty.status('settings-test')->>'rulesUrl' is null;
+    begin
+        perform public.staging_save_settings('faculty_documents',documents,public.staging_registration_settings()->>'revision');
+        assert false;
+    exception when raise_exception then assert sqlerrm='rules_version_reused'; end;
+    assert snapshot=delegation.status('settings-test',1,false);
+    revision := faculty.status('settings-test')->>'paymentRevision';
+    perform public.staging_save_settings('documents','{"rules_url":"","rules_version":"","privacy_url":"",
+        "privacy_version":"d9"}'::jsonb || jsonb_build_object('consent_version',
+        public.staging_registration_settings()#>>'{delegations,consent_version}'),public.staging_registration_settings()->>'revision');
+    assert revision=faculty.status('settings-test')->>'paymentRevision';
+    assert delegation.status('settings-test',1,false)->>'rulesUrl' is null;
+    assert exists(select from delegation.panel_audit where operation='settings_faculty_documents'
+        and detail->'fields' ? 'rules_url' and not detail ? 'rules_url');
 end $test$;
 rollback;
