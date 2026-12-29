@@ -19,6 +19,7 @@ const projectId = `smmun-http-${crypto.randomUUID().slice(0, 8)}`;
 const database = `supabase_db_${projectId}`;
 const intakePassword = crypto.randomUUID();
 const origin = "http://localhost:5173";
+const qaOrigin = "https://qa.smmun.com";
 const edition = "staging-2027";
 const localConfig = join(workdir, "supabase");
 
@@ -60,10 +61,10 @@ verify_jwt = false
 verify_jwt = false
 `);
 writeFileSync(join(localConfig, "functions/.env"), `DELEGATION_EDITION=${edition}
-DELEGATION_ORIGIN=${origin}
+DELEGATION_ORIGIN=${origin},${qaOrigin}
 DELEGATION_DATABASE_URL=postgresql://http_intake:${intakePassword}@db:5432/postgres
 FACULTY_EDITION=${edition}
-FACULTY_ORIGIN=${origin}
+FACULTY_ORIGIN=${origin},${qaOrigin}
 FACULTY_DATABASE_URL=postgresql://http_faculty:${intakePassword}@db:5432/postgres
 `, { mode: 0o600 });
 
@@ -96,12 +97,19 @@ try {
 
   async function registration(path, expected, init = {}, service = "delegation-registration") {
     const response = await fetch(`${url}/functions/v1/${service}/${path}`, {
-      ...init, headers: { ...init.headers, origin }, signal: AbortSignal.timeout(45_000),
+      ...init, headers: { origin, ...init.headers }, signal: AbortSignal.timeout(45_000),
     });
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     const result = await response.json();
     assert.ok([expected].flat().includes(response.status), `${service}/${path}: ${result.error ?? response.status}`);
     return result;
+  }
+
+  // Kong local responde al preflight y reemplaza los encabezados CORS de la función.
+  for (const service of ["delegation-registration", "faculty-registration"]) {
+    await registration("status", 200, { headers: { origin: qaOrigin } }, service);
+    const denied = await registration("status", 403, { headers: { origin: qaOrigin + ".invalid" } }, service);
+    assert.equal(denied.error, "origin");
   }
 
   await registration("status?people=3", 400);
