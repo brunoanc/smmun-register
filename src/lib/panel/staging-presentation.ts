@@ -28,7 +28,7 @@ export type Config = {
   modalities: Record<string, "waitlist" | "upcoming" | "closed"> | null;
   links: Record<string, string | null>;
   delegations: { is_open: boolean; individual_amount: number | null; pair_amount: number | null; starts_on: string;
-    finance_email: string | null; privacy_version: string | null; medical_consent: string | null; guardian_consent: string | null;
+    finance_email: string | null; privacy_version: string | null;
     upcoming: boolean; payment_instructions: string; min_age: number; max_age: number | null;
     max_committee_preferences: number; max_delegation_preferences: number;
     rules_url: string | null; privacy_url: string; rules_version: string; consent_version: string };
