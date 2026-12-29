@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { OverviewData } from "./staging-presentation";
+  import { missingConsentLabel, type OverviewData } from "./staging-presentation";
   import { panelLink } from "./links";
 
   let { summary, unassigned = false }: { summary: OverviewData; unassigned?: boolean } = $props();
@@ -28,7 +28,9 @@
     {#each summary.periods as period (period.name)}
       <div class="line">
         <strong>{period.name}</strong>
-        <span class={["pill", { good: period.open }]}>{period.open === null ? "Sin configurar" : period.open ? "Abierto" : "Cerrado"}</span>
+        <span class={["pill", { good: period.open }]}>
+          {period.open === null ? "Sin configurar" : period.consentReady === false ? missingConsentLabel : period.open ? "Abierto" : "Cerrado"}
+        </span>
       </div>
     {/each}
     <a href={panelLink("configuracion")}>Ver configuración <span aria-hidden="true">→</span></a>

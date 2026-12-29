@@ -30,17 +30,23 @@ async function rpc(name, body, authorized = true, expected = 200, session = toke
     method: "POST", headers: { apikey: publishable, "content-type": "application/json",
       ...(authorized ? { authorization: "Bearer " + session } : {}) }, body: JSON.stringify(body),
   });
-  const data = await response.json();
+  const data = response.status === 204 ? null : await response.json();
   if (!authorized) {
     assert.ok([401, 403, 404].includes(response.status));
     return;
   }
-  assert.equal(response.status, expected, name + " " + (data.code ?? ""));
+  assert.equal(response.status, expected, name + " " + (data?.code ?? ""));
   return data;
 }
 const snapshot = (view_name) => rpc("staging_panel_snapshot", { view_name });
-const action = (operation, subject, input = {}) => rpc("staging_panel_action", { operation, subject, input },
-  true, 200, operation === "delegation_open" ? admin : token);
+const action = (operation, subject, input = {}) => rpc("staging_panel_action", { operation, subject, input });
+
+async function changeDelegationState(from, state) {
+  const { delegations, revision } = await rpc("staging_registration_settings", {}, true, 200, admin);
+  assert.equal(delegations.is_open ? "open" : delegations.upcoming ? "upcoming" : "closed", from);
+  await rpc("staging_save_settings", { setting: "delegation", input: { state }, expected: revision }, true, 204, admin);
+}
+
 async function internal(path, init = {}, expected = 200, session = token) {
   const response = await fetch(url + "/functions/v1/" + path, {
     ...init, headers: { ...init.headers, authorization: "Bearer " + session },
@@ -253,7 +259,7 @@ const manualBody = new FormData();
 manualBody.set("payload", JSON.stringify({ ...manualData, codes: [], participants: [person(9, birthDate)] }));
 manualBody.set("receipt", receipt);
 let manual;
-await action("delegation_open", "", { open: false });
+await changeDelegationState("open", "closed");
 try {
   assert.equal((await request(delegations, "status")).open, false);
   const closed = await submit(delegations, individual.payload, { receipt: individual.receipt, expected: 409 });
@@ -263,7 +269,7 @@ try {
   }, 201);
   assert.equal((await request(delegations, "status")).open, false);
 } finally {
-  await action("delegation_open", "", { open: true });
+  await changeDelegationState("closed", "open");
 }
 assert.equal((await internal("staging-panel-users", {}, 200, admin)).some(user => user.self), true);
 const batch = await rpc("staging_panel_batch", {});

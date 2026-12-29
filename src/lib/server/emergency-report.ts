@@ -2,7 +2,7 @@ import { error, redirect, type RequestEvent } from "@sveltejs/kit";
 import type { EmergencyRow } from "../panel/emergency-report";
 import { checkStaff, panelEdition } from "./panel-auth";
 
-export async function readEmergencyReport(event: RequestEvent, download = false): Promise<{
+export async function readEmergencyReport(event: RequestEvent, download = false, staff?: Awaited<ReturnType<typeof checkStaff>> | null): Promise<{
   role: Awaited<ReturnType<typeof checkStaff>>["role"] | null;
   rows: EmergencyRow[] | null;
 }> {
@@ -12,7 +12,7 @@ export async function readEmergencyReport(event: RequestEvent, download = false)
   }
   if (!import.meta.env.PANEL_HOSTED) error(404);
 
-  const { role, supabase } = await checkStaff(event);
+  const { role, supabase } = staff ?? await checkStaff(event);
   if (!role) {
     if (download) error(403, "Se requiere acceso al panel.");
     redirect(303, "/acceso/");

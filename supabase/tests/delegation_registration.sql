@@ -2,7 +2,7 @@ begin;
 
 insert into delegation.editions values
 ('test-delegations', true, '2027-05-25', 30000, 60000, 'Instrucciones sintéticas',
- 'finanzas@example.invalid', 'https://example.invalid/reglamento', 'https://example.invalid/privacidad',
+ 'finanzas@example.invalid', 'https://example.invalid/reglamento', 'v1',
  'v1', 'v1', 'v1', 'Consentimiento médico sintético', 'Autorización sintética');
 
 insert into catalog.representations
@@ -42,6 +42,17 @@ begin
     assert delegation.status(target)->>'state'='open';
     assert delegation.status(target,1,false)->>'clabe' is null;
     assert delegation.status(target,1,false)->>'rulesUrl'='https://example.invalid/reglamento';
+    assert delegation.status(target,1,false)->>'privacyUrl'='/privacidad/';
+    begin
+        insert into delegation.editions(edition,starts_on,payment_instructions,privacy_url,rules_version)
+        values ('unsupported-notice','2027-05-25','Pago','https://docs.example.org:000443/aviso','v1');
+        assert false, 'Se sustituyó un aviso absoluto al crear la edición';
+    exception when check_violation then assert sqlerrm='Invalid privacy_url'; end;
+    begin
+        update delegation.editions set privacy_url='https://docs.example.org:000443/aviso' where edition=target;
+        assert false, 'Se sustituyó un aviso absoluto al actualizar la edición';
+    exception when check_violation then assert sqlerrm='Invalid privacy_url'; end;
+    assert delegation.status(target,1,false)->>'consentVersion'='v1';
     update catalog.representations set allows_co_delegation=false where edition=target;
     insert into delegation.modality_limits values(target,1,false,'closed'),(target,1,true,'closed');
     assert delegation.status(target)->>'state'='waitlist';
@@ -73,7 +84,19 @@ begin
     assert delegation.status(target,1,false)#>'{requirements,receiptExtensions}'='["jpeg"]'::jsonb;
     assert delegation.status(target,1,false)#>>'{requirements,maxReceiptBytes}'='101';
     assert delegation.status(target,1,false)->>'clabe'='012345678901234567';
-    update delegation.editions set rules_url=null, max_committee_preferences=1,max_delegation_preferences=1 where edition=target;
+    begin
+        update delegation.editions set rules_url='/replacement/' where edition=target;
+        assert false, 'Se reemplazó el reglamento sin cambiar la versión';
+    exception when raise_exception then assert sqlerrm='rules_version_required'; end;
+    begin
+        update delegation.editions set rules_url=null where edition=target;
+        assert false, 'Se retiró el reglamento sin cambiar la versión';
+    exception when raise_exception then assert sqlerrm='rules_version_required'; end;
+    update delegation.editions set rules_url=null, rules_version='v2',
+        max_committee_preferences=1,max_delegation_preferences=1 where edition=target;
+    assert delegation.submit(target,gen_random_uuid(),'old rules',null,request,
+        array[repeat('a',64),repeat('c',64)])->>'error'='review_changed';
+    request := request || '{"rulesVersion":"v2"}';
     assert delegation.status(target,1,false)->>'rulesUrl' is null;
     assert delegation.status(target,1,false)#>>'{requirements,maxCommitteePreferences}'='1';
     assert delegation.status(target,1,false)#>>'{requirements,maxDelegationPreferences}'='1';
@@ -105,6 +128,7 @@ begin
     drop trigger fail_queue on delegation.receipt_outbox;
     result := delegation.finish_submission(request_key,(claim->>'ticket')::uuid,request,
         array[repeat('a',64),repeat('c',64)],null);
+    assert exists(select from delegation.submissions where idempotency_key=request_key and privacy_url='/privacidad/');
     assert delegation.reserve_submission(request_key,'next',null,'pair',false,null)=result || '{"state":"received"}'::jsonb;
     folio := result->>'folio';
     if folio is null or delegation.code_details(target, repeat('a',64)) is not null then
