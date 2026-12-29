@@ -297,6 +297,8 @@ begin
         documents := documents || jsonb_build_object(version_field,'Actualizado');
         perform public.staging_save_settings('documents',documents,public.staging_registration_settings()->>'revision');
         assert snapshot->>'consentVersion' <> delegation.status('settings-test',1,false)->>'consentVersion';
+        assert exists(select from delegation.panel_audit where subject='settings-test'
+            and operation='settings_documents' and detail=jsonb_build_object('fields',array[version_field]));
     end loop;
     revision := public.staging_registration_settings()->>'revision';
     foreach version_field in array array['rules_version','consent_version'] loop

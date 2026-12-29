@@ -150,9 +150,9 @@ end $migration$;
 
 -- Rotate the revision if normalizing a legacy URL changes the notice on an open form.
 update delegation.editions set privacy_url=delegation.document_url(privacy_url,'/privacidad/')
-where privacy_url<>delegation.document_url(privacy_url,'/privacidad/');
+where is_open and privacy_url<>delegation.document_url(privacy_url,'/privacidad/');
 update faculty.editions set privacy_url=delegation.document_url(privacy_url,'/privacidad/')
-where privacy_url<>delegation.document_url(privacy_url,'/privacidad/');
+where is_open and privacy_url<>delegation.document_url(privacy_url,'/privacidad/');
 update delegation.editions set rules_url=null where rules_url in ('','/');
 
 -- Opening Faculty requires a shared consent version.
@@ -355,6 +355,7 @@ declare
     actor uuid := delegation.require_staging_operator();
     target text := delegation.panel_edition();
     fields text[];
+    previous jsonb;
     name text;
     value text;
     modes text[] := array['independent1','independent2','official1','official2'];
@@ -385,7 +386,7 @@ begin
         if name='receipt_extensions' then continue; end if;
         value := input->>name;
         if jsonb_typeof(input->name) <> 'string' or value <> btrim(value)
-            or (delegation.js_trim(value) = '' and name not in ('clabe','max_age','rules_url','faculty_privacy_url','instructions')) then
+            or (delegation.js_trim(value) = '' and name not in ('clabe','max_age','faculty_privacy_url','instructions')) then
             raise invalid_parameter_value;
         end if;
         -- JavaScript counts each supplementary character as two UTF-16 code units.
@@ -404,8 +405,22 @@ begin
         lock table delegation.modality_limits in share row exclusive mode;
     end if;
     perform 1 from faculty.editions where edition=target for update;
-    if not found or expected is null or expected is distinct from public.staging_registration_settings()->>'revision' then
+    if not found then raise exception 'stale_settings'; end if;
+    previous := public.staging_registration_settings();
+    if expected is null or expected is distinct from previous->>'revision' then
         raise exception 'stale_settings';
+    end if;
+
+    -- Record changed field names only. Never persist bank details or legal text in the audit log.
+    if setting in ('payment','documents') then
+        fields := array(
+            select field from unnest(fields) field
+            where input->>field is distinct from coalesce(case field
+                when 'faculty_privacy_url' then previous#>>'{faculty,privacy_url}'
+                when 'instructions' then previous#>>'{faculty,instructions}'
+                when 'clabe' then previous#>>'{faculty,clabe}'
+                else previous->'delegations'->>field end, '')
+        );
     end if;
 
     if setting in ('delegation','faculty') then
