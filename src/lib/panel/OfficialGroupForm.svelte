@@ -7,10 +7,12 @@
     settings: Config["faculty"] | null; submit: SubmitFunction; busy: boolean; requestId: string; operatorId?: string;
   } = $props();
   let count = $state(1);
-  const total = $derived(settings?.unit_amount && settings.privacy_url ? settings.unit_amount * count : null);
+  const total = $derived(settings?.consentReady && settings.unit_amount && settings.privacy_url ? settings.unit_amount * count : null);
 </script>
 
-{#if !total}
+{#if settings && !settings.consentReady}
+  <p role="alert">Falta la versión del consentimiento de Faculty. Pide a Administración que la configure en «Reglamento de Delegaciones» y actualiza los requisitos.</p>
+{:else if !total}
   <p role="alert">No se pudo obtener la tarifa o el aviso de privacidad de Faculty. Actualiza los requisitos antes de confirmar el alta.</p>
 {/if}
 <form method="POST" enctype="multipart/form-data" use:enhance={submit}
@@ -51,8 +53,9 @@
       <ManualReceipt requirements={settings.requirements} />
     {/key}
     <a href={settings.privacy_url} target="_blank" rel="noreferrer">Consultar aviso de privacidad ↗</a>
+    {#if settings.rules_url}<a href={settings.rules_url} target="_blank" rel="noreferrer">Consultar reglamento de Faculty ↗</a>{/if}
     {#key settings}
-      <label class="check"><input type="checkbox" name="consent" required /> Se confirmaron los datos y se aceptaron el reglamento y el protocolo del SMMUN.</label>
+      <label class="check"><input type="checkbox" name="consent" required /> Se confirmaron los datos y se aceptó el protocolo del SMMUN{settings.rules_url ? " y el reglamento de Faculty" : ""}.</label>
     {/key}
     <p class="subheading">Finanzas revisará el pago antes de emitir los códigos de inscripción.</p>
   {/if}

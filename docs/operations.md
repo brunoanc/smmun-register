@@ -14,6 +14,26 @@ Para altas, asignaciones, pagos y reenvío por Finanzas consulta [Correos transa
 
 El panel usa sesiones internas activas de Supabase Auth. Los cuatro roles pueden consultar y corregir expedientes, registrar altas manuales, ver comprobantes, operar asignaciones y espera, cambiar tarifas, consultar la auditoría y descargar el reporte completo de Emergencias. El Excel incluye datos médicos. Revisa la pertenencia al equipo antes de conceder cualquier rol.
 
+### Configuración de la edición
+
+Aplica `20261228030000_panel_settings.sql` antes de publicar el panel. Tecnología y Secretaría General pueden editar todos los apartados de **Configuración**. Finanzas y Consultorías pueden consultar los ajustes y editar las tarifas. Cada cambio queda registrado en Auditoría con la cuenta, la fecha y el apartado. Si otra persona guardó cambios desde que abriste la configuración, recarga la página y revisa los valores actuales.
+
+- **Edición** permite cambiar el nombre que muestra el panel y la fecha que se usa para calcular la edad. Las API devuelven el nombre como `displayName` en las respuestas detalladas. Los formularios públicos y los acuses conservan el nombre configurado en el sitio web. El identificador `edition` que valida el sitio sigue igual.
+- **Recepción de registros** distingue Abierto, Cerrado y Próximamente para cada formulario público. Auditoría muestra el estado guardado en cada cambio. Próximamente requiere apertura manual. En **Modalidades** selecciona Según el cupo para retirar una restricción. Las restricciones de cierre, apertura próxima o lista de espera afectan también a las altas manuales. Una lista de espera forzada excluye esos registros del lote automático mientras esté vigente.
+- **Requisitos de inscripción** permite fijar edades, preferencias y mínimos para el registro inicial y las ampliaciones de Faculty. La edad máxima en blanco indica que no hay límite superior. En Corte IDH cada participante elige un solo rol, independientemente del máximo de representaciones por comité.
+- **Tarifas y pagos** permite cambiar las tres tarifas, el correo de Finanzas, la CLABE compartida y las instrucciones de cada formulario. Comprueba el destino de pago antes de confirmar. La auditoría de pagos y documentos registra los nombres de los campos modificados y omite sus valores.
+- **Comprobantes** permite elegir extensiones y tamaño máximo en MB decimales. Las altas manuales siguen limitadas a 4 MB aunque el límite público sea mayor.
+- **Documentos y consentimiento** ofrece un formulario para Delegaciones y otro para Faculty. Cada reglamento es opcional. Para publicarlo guarda juntos un enlace HTTPS y una versión nueva. Si reemplazas el archivo en la misma URL, cambia su versión. Para retirarlo deja el enlace vacío. Cada formulario conserva su propio historial de versiones retiradas.
+- El aviso y su versión son independientes para cada formulario. Si omites el enlace se usa /privacidad/ del sitio. Cambiar un documento o su versión exige una nueva aceptación solo en el formulario correspondiente. La versión del consentimiento general, en Delegaciones, afecta a ambos. Faculty comunica los cambios mediante paymentRevision y conserva las versiones aceptadas en cada solicitud.
+
+### Despliegue de la configuración
+
+Ensaya la migración en staging antes de publicar el panel. Verifica ambas recepciones cerradas, un alta manual con datos sintéticos y el rechazo de una revisión obsoleta. El alta manual conserva el estado público y respeta las modalidades. Antes de abrir, confirma los textos aprobados y su presentación en el sitio público.
+
+Si hay una incidencia, conserva el cierre público, revierte el panel y mantén las tablas de auditoría y versiones. El panel anterior no puede alternar la recepción mediante las acciones antiguas. Corrige la migración hacia adelante y repite las pruebas antes de reabrir.
+
+### Operación y permisos
+
 Durante un alta manual, pulsa **Actualizar requisitos** si cambian los formatos o el tamaño máximo del comprobante, se publica una tarifa, se reabre una modalidad o falla la consulta de requisitos. La consulta conserva los datos capturados y las preferencias que sigan disponibles. No envía otra solicitud. Revisa las preferencias y el importe, vuelve a adjuntar el comprobante si corresponde y confirma los datos. Si el alta está pendiente de confirmación, usa **Consultar estado**.
 
 - Tecnología y Secretaría General administran cuentas y abren o cierran los formularios.
@@ -23,6 +43,7 @@ Durante un alta manual, pulsa **Actualizar requisitos** si cambian los formatos 
 - Aplica `20261225010000_panel_registration_rules.sql` y publica `delegation-registration` y el panel en la misma actualización. Para los enlaces relativos de privacidad y reglamento, `PANEL_WEBSITE_URL` admite la URL base completa, incluida la ruta de publicación. Por defecto se usa `https://manu2w2.github.io/smmun-frontend/` en el proyecto de ensayo y `https://smmun.com/` en los demás proyectos.
 - Antes del 1 de enero de 2027, valida en el entorno oficial el dominio, el acceso por rol, los datos de la edición, el catálogo, las tarifas, los avisos, los destinatarios y la recuperación. Este despliegue no programa la apertura ni habilita correos automáticamente.
 
+- Para autorizar el sitio público y QA en producción, despliega primero `delegation-registration` y `faculty-registration` con soporte para varios orígenes. Después configura `DELEGATION_ORIGIN` y `FACULTY_ORIGIN` en `register` con el valor `https://smmun.com,https://qa.smmun.com`. Las solicitudes desde QA usan datos y correos reales. Para retirar el acceso de QA, deja solo `https://smmun.com` en ambas variables.
 - Configura `PANEL_SUPABASE_URL` y `PANEL_SUPABASE_PUBLISHABLE_KEY` en Vercel. Usa `register` en Production y `smmun-staging` en Preview para la rama `stage`. La compilación de Vercel usa Node 24 y `npm run build:panel`.
 - Desactiva el alta pública y el inicio anónimo en el proyecto oficial. Para aplicar la [configuración de Auth](../supabase/operations/panel-auth.toml), cópiala a `supabase/config.toml` dentro de un directorio operativo separado. Revisa `supabase config diff --remote=<ref> --workdir <directorio>` y aplica con `supabase config push --remote=<ref> --workdir <directorio> --yes`. En Auth, asigna `app_metadata.panel_role` mediante la API administrativa. Los valores son `technology`, `secretary_general`, `finance` y `consultants`. Para revocar acceso, establece ese atributo en `null` y revoca las sesiones correspondientes.
 - Para dar de alta una cuenta, verifica el correo y crea la cuenta con contraseña inicial aleatoria y correo confirmado. Genera un enlace privado de un solo uso con `auth.admin.generateLink({ type: 'recovery', email })`. Entrega solo a su titular la URL `https://<panel>/activar/#token=<hashed_token>` con la hora de caducidad. El formulario pide una contraseña nueva. Si el enlace caduca, genera otro.

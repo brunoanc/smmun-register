@@ -23,9 +23,17 @@ export type Staff = {
 };
 export type Audit = { id: number; at: string; operation: string; actor: string; subject: string; owner?: string; folio?: string; detail?: object };
 export type Config = {
+  public_name: string;
+  revision: string;
+  modalities: Record<string, "waitlist" | "upcoming" | "closed"> | null;
+  links: Record<string, string | null>;
   delegations: { is_open: boolean; individual_amount: number | null; pair_amount: number | null; starts_on: string;
-    rules_url: string | null; privacy_url: string | null };
-  faculty: { is_open: boolean; unit_amount: number | null; privacy_url: string | null;
+    finance_email: string | null; privacy_version: string | null;
+    upcoming: boolean; payment_instructions: string; min_age: number; max_age: number | null;
+    max_committee_preferences: number; max_delegation_preferences: number;
+    rules_url: string | null; privacy_url: string; rules_version: string; consent_version: string };
+  faculty: { rules_url: string | null; rules_version: string | null; privacy_version: string | null; is_open: boolean; consentReady: boolean; unit_amount: number | null; privacy_url: string | null;
+    upcoming: boolean; min_roster_size: number; min_expansion_size: number;
     instructions: string | null; clabe: string | null; paymentRevision: string; requirements: ReceiptRequirements };
 };
 export type AssignmentStatus = {
@@ -43,7 +51,7 @@ export type Catalog = {
 };
 export type Committee = { name: string; total: number; free: number; reserved: number; occupied: number; people: number };
 export type OverviewData = { people: number; payments: number; proposals: number; waiting: number; pending: number;
-  committees: Committee[]; periods: { name: string; open: boolean | null }[];
+  committees: Committee[]; periods: { name: string; open: boolean | null; consentReady?: boolean }[];
   events: { id: number | string; date: string; action: string; owner: string; actor?: string; folio?: string }[] };
 export type OverviewSnapshot = Omit<OverviewData, "events"> & { events: Audit[] };
 
@@ -59,6 +67,12 @@ const auditActions: Record<string, string> = {
   registration_cleanup: "Limpieza de registros",
   correct_name: "Corrección de nombre", manual_faculty: "Alta de delegación oficial",
   delegation_open: "Recepción de delegaciones", faculty_open: "Recepción de faculty", tariffs: "Cambio de tarifas",
+  settings_edition: "Datos de la edición", settings_modalities: "Restricciones por modalidad",
+  settings_delegation: "Recepción de delegaciones", settings_faculty: "Recepción de faculty",
+  settings_payment: "Datos bancarios e instrucciones", settings_ages: "Edades de inscripción",
+  settings_preferences: "Límites de preferencias", settings_roster: "Mínimos de integrantes",
+  settings_receipts: "Requisitos de comprobantes", settings_documents: "Documentos de Delegaciones",
+  settings_faculty_documents: "Documentos de Faculty",
   faculty_codes: "Consulta de códigos colectivos",
   faculty_copy: "Consulta individual de código",
   faculty_resend: "Reenvío de códigos del grupo",
@@ -86,7 +100,10 @@ export const assignmentLabel = (row: Registration) => row.confirmed ? "Confirmad
   : row.representation ? "Pendiente de aprobación" : "Sin asignar";
 export const paymentKind = (row: Payment) => row.kind === "initial" ? "Colectivo inicial"
   : row.kind === "expansion" ? "Ampliación" : modality(row.people);
-export const periodLabel = (open: boolean) => open ? "Abierto" : "Cerrado";
+export const periodState = (edition: { is_open: boolean; upcoming: boolean; consentReady?: boolean }) =>
+  edition.is_open && edition.consentReady !== false ? "open" : edition.upcoming ? "upcoming" : "closed";
+export const periodLabels = { open: "Abierto", upcoming: "Próximamente", closed: "Cerrado" };
+export const missingConsentLabel = "Falta versión de consentimiento";
 
 const responsibleName = (row: Registration) => row.responsible == null ? row.people.join(", ") : row.people[row.responsible] || row.people[0];
 
@@ -140,22 +157,31 @@ export function paymentTable(payments: {
 export function documentUrl(path: string | null, website: string) {
   if (!path || /[\\\s]/.test(path)) return null;
   if (/^https?:\/\//i.test(path) && URL.canParse(path)) return path;
-  if (!path.startsWith("/") || path.startsWith("//")) return null;
+  if (!/^\/[^/]/.test(path)) return null;
 
   const url = URL.parse("." + path, website.replace(/\/?$/, "/"));
   return url && ["http:", "https:"].includes(url.protocol) ? url.href : null;
 }
 
-export const configRows = (data: Config) => [
-  { id: "faculty", title: "Faculty", section: "Recepción", value: periodLabel(data.faculty.is_open) },
-  { id: "delegation", title: "Delegaciones", section: "Recepción", value: periodLabel(data.delegations.is_open) },
-  { id: "individual", title: "Individual", section: "Tarifa", value: money(data.delegations.individual_amount) },
-  { id: "pair", title: "Codelegación", section: "Tarifa", value: money(data.delegations.pair_amount) },
-  { id: "official", title: "Oficial", section: "Tarifa", value: money(data.faculty.unit_amount) },
-  { id: "starts", title: "Inicio del modelo", section: "Edición", value: data.delegations.starts_on },
-  { id: "rules", title: "Reglamento", section: "Edición", value: "Consultar documento", url: data.delegations.rules_url },
-  { id: "privacy", title: "Aviso de privacidad", section: "Edición", value: "Consultar documento", url: data.delegations.privacy_url },
-];
+export function configRows({ delegations: d, faculty: f, public_name, modalities }: Config) {
+  const limits = Object.keys(modalities ?? {}).length;
+  return [
+    { id: "edition", title: "Nombre e inicio del modelo", section: "Edición", value: public_name + " · " + d.starts_on },
+    { id: "faculty", title: "Faculty", section: "Recepción", value: f.consentReady ? periodLabels[periodState(f)] : missingConsentLabel },
+    { id: "delegation", title: "Delegaciones", section: "Recepción", value: periodLabels[periodState(d)] },
+    { id: "modalities", title: "Modalidades", section: "Recepción", value: limits ? limits + " de 4 restringidas" : "Según el cupo" },
+    { id: "individual", title: "Individual", section: "Tarifa", value: money(d.individual_amount) },
+    { id: "pair", title: "Codelegación", section: "Tarifa", value: money(d.pair_amount) },
+    { id: "official", title: "Oficial", section: "Tarifa", value: money(f.unit_amount) },
+    { id: "payment", title: "CLABE e instrucciones", section: "Pago", value: f.clabe ? "•••• " + f.clabe.slice(-4) : "Sin CLABE" },
+    { id: "ages", title: "Edad al inicio", section: "Requisitos", value: d.max_age ? d.min_age + " a " + d.max_age + " años" : "Desde " + d.min_age + " años" },
+    { id: "preferences", title: "Preferencias", section: "Requisitos", value: d.max_committee_preferences + " comités · " + d.max_delegation_preferences + " por comité" },
+    { id: "roster", title: "Integrantes mínimos", section: "Requisitos", value: f.min_roster_size + " iniciales · " + f.min_expansion_size + " por ampliación" },
+    { id: "receipts", title: "Tamaño y formatos", section: "Comprobantes", value: f.requirements.maxReceiptBytes / 1_000_000 + " MB" },
+    { id: "documents", title: "Reglamento de Delegaciones", section: "Documentos", value: d.rules_url ? "Publicado" : "Sin enlace" },
+    { id: "faculty_documents", title: "Reglamento de Faculty", section: "Documentos", value: f.rules_url ? "Publicado" : "Sin enlace" },
+  ];
+}
 
 export function stagingTable(section: Section, data: unknown): Table {
   const table = (columns: string[], rows: Row[], filters: Record<string, string> = {}): Table => ({ columns, rows, filters });

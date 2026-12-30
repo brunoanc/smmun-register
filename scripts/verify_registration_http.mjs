@@ -19,6 +19,7 @@ const projectId = `smmun-http-${crypto.randomUUID().slice(0, 8)}`;
 const database = `supabase_db_${projectId}`;
 const intakePassword = crypto.randomUUID();
 const origin = "http://localhost:5173";
+const qaOrigin = "https://qa.smmun.com";
 const edition = "staging-2027";
 const localConfig = join(workdir, "supabase");
 
@@ -60,10 +61,10 @@ verify_jwt = false
 verify_jwt = false
 `);
 writeFileSync(join(localConfig, "functions/.env"), `DELEGATION_EDITION=${edition}
-DELEGATION_ORIGIN=${origin}
+DELEGATION_ORIGIN=${origin},${qaOrigin}
 DELEGATION_DATABASE_URL=postgresql://http_intake:${intakePassword}@db:5432/postgres
 FACULTY_EDITION=${edition}
-FACULTY_ORIGIN=${origin}
+FACULTY_ORIGIN=${origin},${qaOrigin}
 FACULTY_DATABASE_URL=postgresql://http_faculty:${intakePassword}@db:5432/postgres
 `, { mode: 0o600 });
 
@@ -84,7 +85,7 @@ try {
         payment_instructions, rules_url, privacy_url, rules_version) values
       ('${edition}', true, '2027-05-25', 30000, 60000, 'Pago ficticio',
        '/recursos/', '/privacidad/', 'v1');
-      update delegation.registration_settings set clabe='012345678901234567' where edition='${edition}';
+      update delegation.registration_settings set clabe='012345678901234567',display_name='Modelo de prueba' where edition='${edition}';
       insert into mail.settings values ('${edition}', 'test');
       insert into catalog.representations
           (edition, committee, representation_name, representation_type, allows_co_delegation)
@@ -96,12 +97,19 @@ try {
 
   async function registration(path, expected, init = {}, service = "delegation-registration") {
     const response = await fetch(`${url}/functions/v1/${service}/${path}`, {
-      ...init, headers: { ...init.headers, origin }, signal: AbortSignal.timeout(45_000),
+      ...init, headers: { origin, ...init.headers }, signal: AbortSignal.timeout(45_000),
     });
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     const result = await response.json();
     assert.ok([expected].flat().includes(response.status), `${service}/${path}: ${result.error ?? response.status}`);
     return result;
+  }
+
+  // Kong local responde al preflight y reemplaza los encabezados CORS de la función.
+  for (const service of ["delegation-registration", "faculty-registration"]) {
+    await registration("status", 200, { headers: { origin: qaOrigin } }, service);
+    const denied = await registration("status", 403, { headers: { origin: qaOrigin + ".invalid" } }, service);
+    assert.equal(denied.error, "origin");
   }
 
   await registration("status?people=3", 400);
@@ -110,6 +118,7 @@ try {
   assert.deepEqual(summary, { open: true, state: "open", edition: "SMMUN 2027 · Prueba" });
   const status = await registration("status?people=1&official=false", 200);
   assert.equal(status.edition, summary.edition);
+  assert.equal(status.displayName, "Modelo de prueba");
   assert.equal(status.paymentRequired, true);
   assert.equal(status.clabe, "012345678901234567");
   assert.equal(status.requirements.minAge, 11);
@@ -218,6 +227,7 @@ try {
   const facultyStatus = await registration("status", 200, {}, faculty);
   assert.equal(facultyStatus.open, true);
   assert.equal(facultyStatus.edition, status.edition);
+  assert.equal(facultyStatus.displayName, status.displayName);
   assert.equal(facultyStatus.clabe, status.clabe);
   assert.equal(facultyStatus.paymentRequired, undefined);
   assert.deepEqual(await registration("fees", 200, {}, faculty), { edition: status.edition, individual: 30000,
@@ -300,26 +310,29 @@ try {
   assert.equal(added.folio, group.folio);
   assert.deepEqual(await lookup(expansionKey, faculty), { state: "received", ...added });
 
-  // Hold the row until the blocked reservation expires.
-  async function checkExpiryWhileLocked(row, statement) {
+  // Commit only once the second session is waiting on the first.
+  async function runWhileLocked(blocker, statement, delay = 0) {
     const lock = spawn("docker", ["exec", "-i", database, "psql", "-XqAt", "-U", "supabase_admin", "-d", "postgres",
       "-v", "ON_ERROR_STOP=1"], { stdio: ["pipe", "pipe", "inherit"] });
     const released = once(lock, "close");
     const ready = createInterface({ input: lock.stdout })[Symbol.asyncIterator]();
     lock.stdin.end(`begin;
       set local statement_timeout='10s';
-      select 'locked' from ${row} for update;
+      ${blocker};
       do $$ begin
         while not exists(select from pg_stat_activity where pg_backend_pid()=any(pg_blocking_pids(pid))) loop
           perform pg_stat_clear_snapshot();
           perform pg_sleep(0.01);
         end loop;
-        perform pg_sleep(0.6);
+        perform pg_sleep(${delay});
       end $$;
-      rollback;`);
+      commit;`);
     assert.equal((await ready.next()).value, "locked");
     changeSettings(statement);
     assert.equal((await released)[0], 0);
+  }
+  function checkExpiryWhileLocked(row, statement) {
+    return runWhileLocked(`select 'locked' from ${row} for update`, statement, 0.6);
   }
   for (const data of [initial, expansion]) {
     const row = data === initial ? `faculty.editions where edition='${edition}'` : `faculty.groups where folio='${group.folio}'`;
@@ -609,7 +622,72 @@ try {
     assert.equal((await submit(422, data, freshKey, service)).state, "rejected");
     assert.deepEqual(await lookup(freshKey, service), { state: "rejected" });
   }
-  console.log("Ambos registros, consultas de folio, códigos oficiales, espera y comprobante privado verificados por HTTP.");
+  // Change only the privacy notice after each form has loaded.
+  changeSettings(`update delegation.editions set is_open=true;
+    update faculty.editions set is_open=true;
+    update delegation.registration_settings set receipt_extensions='{pdf}' where edition='staging-2027';`);
+  const beforeNotice = await registration("status?people=1&official=false", 200);
+  assert.equal(beforeNotice.state, "waitlist");
+  const waitingRequest = { ...payload, waitlisted: true, amount: null, paymentRevision: undefined,
+    consentVersion: beforeNotice.consentVersion };
+  changeSettings("update delegation.editions set privacy_url='/aviso-nuevo/';");
+  assert.equal((await submit(409, waitingRequest, crypto.randomUUID(), undefined, false)).error, "review_changed");
+  const afterNotice = await registration("status?people=1&official=false", 200);
+  assert.notEqual(afterNotice.consentVersion, beforeNotice.consentVersion);
+  const waitingKey = crypto.randomUUID();
+  await submit(201, { ...waitingRequest, consentVersion: afterNotice.consentVersion }, waitingKey, undefined, false);
+
+  const beforeFaculty = await registration("status", 200, {}, faculty);
+  const facultyRequest = { ...initial, paymentRevision: beforeFaculty.paymentRevision };
+  changeSettings("update faculty.editions set privacy_url='/aviso-faculty/';");
+  const review = await submit(409, facultyRequest, crypto.randomUUID(), faculty);
+  assert.equal(review.error, "review_changed");
+  assert.equal(review.status.privacyUrl, "/aviso-faculty/");
+  assert.notEqual(review.status.paymentRevision, beforeFaculty.paymentRevision);
+  const noticeFacultyKey = crypto.randomUUID();
+  const acceptedFaculty = { ...facultyRequest, paymentRevision: review.status.paymentRevision };
+  await submit(201, acceptedFaculty, noticeFacultyKey, faculty);
+
+  // Replacing a notice in place must not rewrite the consent accepted on earlier submissions.
+  changeSettings(`update delegation.editions set consent_version='general-2';
+    do $$ begin
+      assert exists (select from delegation.submissions where idempotency_key='${waitingKey}'
+        and consent_version='general-1' and payload->>'consentVersion'='${afterNotice.consentVersion}');
+      assert exists (select from faculty.requests where idempotency_key='${noticeFacultyKey}' and consent_version='general-1');
+    end $$;`);
+  const revised = await submit(409, acceptedFaculty, crypto.randomUUID(), faculty);
+  assert.equal(revised.error, "review_changed");
+  assert.equal(revised.status.privacyUrl, review.status.privacyUrl);
+  assert.notEqual(revised.status.paymentRevision, acceptedFaculty.paymentRevision);
+  await submit(201, { ...acceptedFaculty, paymentRevision: revised.status.paymentRevision }, crypto.randomUUID(), faculty);
+
+  // A direct write can still be uncommitted when the panel reads its revision.
+  const editor = crypto.randomUUID();
+  changeSettings(`insert into auth.users(id,raw_app_meta_data,is_anonymous) values ('${editor}','{"panel_role":"technology"}',false);
+    delete from delegation.modality_limits where edition='${edition}';`);
+  async function checkStaleSave(write, setting, input) {
+    await runWhileLocked(`${write} returning 'locked'`, `do $$
+      declare revision text;
+      begin
+        perform set_config('request.jwt.claim.sub','${editor}',true);
+        revision := public.staging_registration_settings()->>'revision';
+        begin
+          perform public.staging_save_settings('${setting}','${JSON.stringify(input)}',revision);
+          assert false, 'Se sobrescribió una configuración más reciente';
+        exception when raise_exception then assert sqlerrm='stale_settings'; end;
+        assert revision <> public.staging_registration_settings()->>'revision';
+      end $$;`);
+  }
+  const paymentInput = { finance_email: "finance@example.test", clabe: "", payment_instructions: "Nuevas instrucciones", instructions: "Grupo" };
+  const automatic = { independent1: "auto", independent2: "auto", official1: "auto", official2: "auto" };
+  await checkStaleSave(`update delegation.registration_settings set clabe='012345678901234567' where edition='${edition}'`,
+    "payment", paymentInput);
+  await checkStaleSave(`insert into delegation.modality_limits values ('${edition}',1,false,'closed')`, "modalities", automatic);
+  await checkStaleSave(`update delegation.modality_limits set state='waitlist' where edition='${edition}'`, "modalities", automatic);
+  changeSettings(`delete from delegation.registration_settings where edition='${edition}';`);
+  await checkStaleSave(`insert into delegation.registration_settings(edition,public_name,clabe)
+    values ('${edition}','${edition}','012345678901234567')`, "payment", paymentInput);
+  console.log("Ambos registros, consultas de folio, códigos oficiales, espera, avisos de privacidad y comprobante privado verificados por HTTP.");
 } finally {
   supabase("stop", "--no-backup");
   assert.equal(dirname(resolve(workdir)), tempDirectory);

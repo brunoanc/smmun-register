@@ -37,13 +37,13 @@
   };
 </script>
 
-<svelte:head><title>{data.title} · Panel SMMUN 2027</title></svelte:head>
+<svelte:head><title>{data.title} · Panel {data.editionName}</title></svelte:head>
 <div class="console" data-sveltekit-reload>
   <a class="skip" href="#contenido">Saltar al contenido</a>
   <aside>
     <div class="brand">
       <BrandLogo decorative />
-      <div>SMMUN<small>OUR SPARK · 2027</small></div>
+      <div>SMMUN<small>{data.editionName}</small></div>
     </div>
     <button
       class="menu"
@@ -70,7 +70,7 @@
   <div class="work">
     <div class="top">
       <div class="edition">
-        <span class="kicker">Our Spark · 2027</span>
+        <span class="kicker">{data.editionName}</span>
       </div>
       {#if data.demo}<label
         >Rol local <select value={role} onchange={changeRole}
@@ -122,7 +122,7 @@
         {#if !data.liveError || data.section === "registros" || data.section === "delegaciones"}
           {#key data.operatorId}
             <StagingOperations recoveryOnly={data.liveError} {notice} clearNotice={() => { form = null; }}
-              permissions={data.permissions} section={data.section} snapshot={data.live} assignments={data.assignments}
+              permissions={data.permissions} section={data.section} editionName={data.editionName} snapshot={data.live} assignments={data.assignments}
               manualSettings={data.manualSettings} people={data.people} requestId={data.requestId} operatorId={data.operatorId} />
           {/key}
         {/if}

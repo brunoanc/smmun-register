@@ -1,5 +1,24 @@
 import { isRecord, isUuid, maxReceipt, receiptExtension, receiptType } from "./validation.ts";
 
+export function registrationOrigins(value = "") {
+  return new Set(value.split(",").map(origin => origin.trim()).filter(origin => /^https?:\/\//.test(origin)));
+}
+
+export function registrationCors(request: Request, origins: Set<string>) {
+  const origin = request.headers.get("origin");
+  const allowed = origin === null || origins.has(origin);
+  const headers = new Headers({
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, idempotency-key",
+    "Cache-Control": "no-store", Vary: "Origin",
+  });
+
+  if (allowed && origin) headers.set("Access-Control-Allow-Origin", origin);
+
+  const response = (data: unknown, status = 200) => Response.json(data, { status, headers });
+  return { headers, response, allowed };
+}
+
 export async function manualOperator(request: Request) {
   const origin = Deno.env.get("SUPABASE_URL");
   if (!origin) return { error: "unavailable", status: 503 } as const;
