@@ -22,10 +22,7 @@ export const emergencyColumns = [
   ["emergencyPhone", "Teléfono de emergencia", 24],
   ["emergencyName", "Contacto de emergencia", 26],
   ["emergencyRelation", "Parentesco o relación", 22],
-  ["specificNeeds", "Necesidades específicas", 38],
-  ["allergies", "Alergias y restricciones alimentarias", 36],
-  ["accessibility", "Necesidades de accesibilidad", 35],
-  ["medical", "Observaciones médicas", 38],
+  ["specificNeeds", "Necesidades específicas", 50],
   ["phone", "Teléfono del participante", 24],
   ["email", "Correo del participante", 32],
   ["level", "Nivel escolar", 24],
@@ -42,5 +39,14 @@ export function filterEmergencyRows(rows: EmergencyRow[], committee: string, del
 }
 
 export function emergencyCell(row: EmergencyRow, field: keyof EmergencyRow) {
+  if (field === "specificNeeds") {
+    // Los registros anteriores guardaban tres respuestas independientes.
+    return [
+      row.specificNeeds?.trim(),
+      row.allergies?.trim() && `Alergias y restricciones alimentarias: ${row.allergies.trim()}`,
+      row.accessibility?.trim() && `Accesibilidad: ${row.accessibility.trim()}`,
+      row.medical?.trim() && `Observaciones médicas: ${row.medical.trim()}`,
+    ].filter(Boolean).join("\n");
+  }
   return row[field] ?? (field === "committee" ? unassignedCommittee : "");
 }
