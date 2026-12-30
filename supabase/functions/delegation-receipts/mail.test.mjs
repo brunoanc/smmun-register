@@ -39,3 +39,41 @@ test("timeouts, cuota, rechazos y respuestas ambiguas", async () => {
   }
   assert.equal((await sendReceipt(job, config, async () => { throw Error(); })).state, "pending");
 });
+
+test("el acuse conserva el orden de las opciones y escapa datos del registro", () => {
+  const mail = message({ ...job, participants: [{name: "A", school: "A & B"}, {name: "<B>"}],
+    official: true, institution: "Colegio", preferences: [{committee: "ONU", options: ["Chile", "México"]}] });
+  assert.match(mail.subject, /codelegación/);
+  assert.match(mail.html, /A &amp; B/);
+  assert.match(mail.html, /&lt;B&gt;/);
+  assert.match(mail.html, /1. Chile<br>2. México/);
+  assert.match(mail.text, /Delegación oficial: Colegio/);
+  assert.match(mail.text, /https:\/\/wa.me\//);
+});
+
+test("el aviso interno omite códigos, contacto y enlaces sociales", () => {
+  const mail = message({ ...job, kind: "finance", operation: "expansion", payment: "DEMO", people: 2,
+    contactName: "PRIVADO", codes: [{name:"A", code:"SECRETO"}] });
+  assert.match(mail.subject, /Ampliación/);
+  assert.match(mail.text, /Solicitud de pago: DEMO/);
+  assert.doesNotMatch(mail.html + mail.text, /PRIVADO|SECRETO|wa\.me|instagram/);
+});
+
+test("la cabecera PNG viaja en el mensaje y coincide con el CID del HTML", async () => {
+  const result = await sendReceipt(job, config, async (_, options) => {
+    const { attachments, html, text } = JSON.parse(options.body);
+    assert.equal(attachments.length, 1);
+    const [image] = attachments;
+    assert.equal(image.content_type, "image/png");
+    assert.ok(html.includes('src="cid:' + image.content_id + '"'));
+    assert.match(html, /alt="SMMUN 2027 · Our Spark"/);
+    assert.doesNotMatch(html, /<img[^>]+src="https?:/);
+    assert.ok(text.includes(job.folio));
+    const png = Buffer.from(image.content, "base64");
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(png.readUInt32BE(16), 1200);
+    assert.equal(png.readUInt32BE(20), 308);
+    return Response.json({ id: "demo" });
+  });
+  assert.equal(result.state, "accepted");
+});

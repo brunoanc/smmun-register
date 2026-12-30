@@ -2,7 +2,7 @@ begin;
 insert into delegation.editions values ('staging-2027',false,'2027-05-14',10000,20000,
     'Prueba','finanzas@example.test','https://example.test','v1','https://example.test','v1','v1','Prueba','Prueba');
 insert into faculty.editions values ('staging-2027',true,10000,'Prueba','https://example.test','v1');
-insert into mail.settings values ('staging-2027','test');
+insert into mail.settings(edition,mode,finance_recipient) values ('staging-2027','test','finance@example.test');
 
 do $$
 declare
@@ -32,6 +32,7 @@ begin
     assert mail.claim('staging-2027','live') is null;
     job:=mail.claim('staging-2027','test');
     assert job->>'recipient'='b@example.test' and job->>'kind'='registration';
+    assert jsonb_array_length(job->'participants')=2 and not (job->'participants'->0 ? 'email');
     assert mail.claim('staging-2027','test') is null;
     perform mail.finish((job->>'id')::uuid,1,'accepted','fake',null);
     assert mail.delivery('fake','delivered') and mail.delivery('fake','delivered');
@@ -41,6 +42,11 @@ begin
     values ('staging-2027','ONU','A','Pais',true) returning id into a;
     insert into catalog.representations(edition,committee,representation_name,representation_type,allows_co_delegation)
     values ('staging-2027','ONU','B','Pais',true) returning id into b;
+    update delegation.submissions set payload=payload || jsonb_build_object('preferences',
+        jsonb_build_array(jsonb_build_object('committee','ONU','ids',jsonb_build_array(b,a))))
+    where internal_number=person;
+    select mail.payload(j) into strict job from mail.jobs j where j.submission=person and j.kind='registration';
+    assert job #> '{preferences,0,options}' = '["B","A"]'::jsonb;
     insert into delegation.placements values(a,person,2,false);
     assert mail.claim('staging-2027','test') is null;
     update delegation.placements set confirmed=true where submission=person;
@@ -75,6 +81,10 @@ begin
         job:=mail.claim('staging-2027','test');
         assert job->>'kind'='faculty' and job->>'recipient'='faculty@example.test';
         perform mail.finish((job->>'id')::uuid,1,'accepted','faculty'||i,null);
+        job:=mail.claim('staging-2027','test');
+        assert job->>'kind'='finance' and job->>'recipient'='finance@example.test';
+        assert job->>'payment'=payment::text and not (job ? 'codes');
+        perform mail.finish((job->>'id')::uuid,1,'accepted','finance'||i,null);
         result:=public.staging_panel_action('faculty_approve',payment::text);
         perform public.staging_panel_action('faculty_approve',payment::text);
         assert public.resend_faculty_codes(payment,gen_random_uuid(),true,20)='duplicate';
