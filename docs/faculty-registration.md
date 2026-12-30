@@ -4,7 +4,7 @@ El sitio institucional publica `/registro/faculty/`. Por defecto, el alta requie
 
 ## Configuración de desarrollo y staging
 
-1. Aplica la migración en un destino aislado y crea un login PostgreSQL miembro de `faculty_intake`. Usa TLS en staging. Configura `FACULTY_DATABASE_URL`, `FACULTY_EDITION` y `FACULTY_ORIGIN` en la Edge Function `faculty-registration`.
+1. Aplica la migración en un destino aislado y crea un login PostgreSQL miembro de `faculty_intake`. Usa TLS en staging. Configura `FACULTY_DATABASE_URL`, `FACULTY_EDITION` y `FACULTY_ORIGIN` en la Edge Function `faculty-registration`. En `FACULTY_ORIGIN` indica uno o varios orígenes exactos del frontend separados por comas, sin ruta ni barra final.
 2. Configura `faculty.editions` con la misma edición, tarifa por persona en centavos, instrucciones de pago, URL del aviso y mínimos de alta y ampliación. La edición empieza cerrada y solo puede abrirse con instrucciones de pago que contengan texto. Para aceptar solicitudes, la misma edición debe tener una versión de consentimiento no vacía en `delegation.editions`. La recepción de delegaciones puede permanecer cerrada. Usa datos sintéticos en staging.
 3. Antes de ejecutar o compilar el sitio público, exporta `VITE_FACULTY_API_URL` apuntando a `/functions/v1/faculty-registration` en el mismo entorno. La compilación añade su origen a la política CSP.
 4. Despliega la versión actualizada de `delegation-receipts` después de migrar la base. Reutiliza su programación Cron y credenciales de Resend. El correo se dirige al contacto original y se deduplica por operación. Comprueba los reintentos agotados en `mail.jobs` antes de reenviar por correo. [Configuración del trabajador](delegation-registration.md#desarrollo-y-staging)

@@ -1,18 +1,16 @@
 import postgres from "npm:postgres@3.4.7";
 import { submission } from "../_shared/submission.ts";
-import { hash, manualOperator } from "../_shared/intake.ts";
+import { hash, manualOperator, registrationCors, registrationOrigins } from "../_shared/intake.ts";
 
 const database = Deno.env.get("FACULTY_DATABASE_URL");
 const edition = Deno.env.get("FACULTY_EDITION") ?? "";
-const origin = Deno.env.get("FACULTY_ORIGIN") ?? "";
+const origins = registrationOrigins(Deno.env.get("FACULTY_ORIGIN"));
 const sql = database ? postgres(database, { max: 2, prepare: false, connect_timeout: 10 }) : null;
-const headers = { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "content-type, idempotency-key", "Cache-Control": "no-store", Vary: "Origin" };
-const response = (data: unknown, status = 200) => Response.json(data, { status, headers });
 
 Deno.serve(async request => {
-  if (!sql || !edition || !origin) return response({ error: "unavailable" }, 503);
-  if (request.headers.has("origin") && request.headers.get("origin") !== origin) return response({ error: "origin" }, 403);
+  const { headers, response, allowed } = registrationCors(request, origins);
+  if (!sql || !edition || !origins.size) return response({ error: "unavailable" }, 503);
+  if (!allowed) return response({ error: "origin" }, 403);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   const operation = new URL(request.url).pathname.split("/").filter(Boolean).at(-1);
   try {
