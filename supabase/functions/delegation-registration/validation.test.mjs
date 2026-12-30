@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseSubmission } from "../_shared/submission.ts";
-import { hash } from "../_shared/intake.ts";
+import { hash, registrationCors, registrationOrigins } from "../_shared/intake.ts";
 import { fields, receiptType, validateSubmission } from "./validation.ts";
+
+test("CORS de registro solo devuelve el origen exacto autorizado para cada solicitud", () => {
+  const site = "https://smmun.com";
+  const qa = "https://qa.smmun.com";
+  const origins = registrationOrigins(`${site}, ${qa}`);
+  const preflight = origin => new Request("https://example.test/submit", { method: "OPTIONS", headers: { origin } });
+
+  for (const origin of [site, qa, qa + ".invalid", "null"]) {
+    const { headers, response, allowed } = registrationCors(preflight(origin), origins);
+    const expected = origin === site || origin === qa;
+    assert.equal(allowed, expected);
+    assert.equal(headers.get("Access-Control-Allow-Origin"), expected ? origin : null);
+    assert.equal(headers.get("Vary"), "Origin");
+    assert.equal(response({}).headers.get("Access-Control-Allow-Origin"), expected ? origin : null);
+  }
+
+  assert.equal(registrationCors(preflight(qa), registrationOrigins(site)).allowed, false);
+  assert.equal(registrationCors(new Request("https://example.test/status"), origins).allowed, true);
+  assert.equal(registrationOrigins(" , ").size, 0);
+});
 
 function sample() {
   const person = Object.fromEntries(Object.keys(fields).map(key => [key, "Ejemplo"]));
