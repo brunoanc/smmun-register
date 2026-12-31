@@ -51,7 +51,8 @@ begin
             ]'::jsonb;
         end if;
         assert options @> '[
-            {"committee":"COMEST","type":"Organizaciones científicas / programas de la UNESCO"},
+            {"committee":"COMEST","committeeName":"Comisión Mundial sobre la Ética del Conocimiento Científico y la Tecnología",
+             "type":"Organizaciones científicas / programas de la UNESCO"},
             {"committee":"UNAOC","name":"BBC News","emoji":"📰","type":"Medios de comunicación"},
             {"committee":"UNAOC","name":"Tanenbaum","emoji":"🏛️","type":"Organizaciones"},
             {"committee":"UNAOC","abbreviation":"ICRD","emoji":"🏛️"},
